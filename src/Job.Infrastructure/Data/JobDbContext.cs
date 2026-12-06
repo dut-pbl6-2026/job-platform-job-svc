@@ -173,6 +173,8 @@ public class JobDbContext : DbContext
             e.HasKey(x => x.Id);
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             e.Property(x => x.DecisionReason).HasMaxLength(CompanyJoinRequest.DecisionReasonMaxLength);
+            e.Property(x => x.RequesterEmail).HasMaxLength(CompanyJoinRequest.RequesterEmailMaxLength);
+            e.Property(x => x.RequesterName).HasMaxLength(CompanyJoinRequest.RequesterNameMaxLength);
             e.HasIndex(x => x.UserId).IsUnique();
             e.HasIndex(x => x.CompanyId);
             e.HasIndex(x => x.ExpiresAt);

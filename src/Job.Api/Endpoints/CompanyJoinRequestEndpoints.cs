@@ -55,7 +55,9 @@ public static class CompanyJoinRequestEndpoints
         DateTimeOffset ExpiresAt,
         DateTimeOffset CreatedAt,
         DateTimeOffset? DecidedAt,
-        string? DecisionReason);
+        string? DecisionReason,
+        string? RequesterEmail,
+        string? RequesterName);
 
     public sealed record MyJoinRequestView(
         Guid Id,
@@ -96,7 +98,8 @@ public static class CompanyJoinRequestEndpoints
         var now = DateTimeOffset.UtcNow;
         var items = rows.Select(r => new JoinRequestView(
             r.Id, r.CompanyId, r.UserId, r.EffectiveStatus(now).ToString(), r.ExpiresAt,
-            new DateTimeOffset(r.CreatedAt, TimeSpan.Zero), r.DecidedAt, r.DecisionReason)).ToList();
+            new DateTimeOffset(r.CreatedAt, TimeSpan.Zero), r.DecidedAt, r.DecisionReason,
+            r.RequesterEmail, r.RequesterName)).ToList();
         return Results.Ok(new JoinRequestPage(items, total, page, size));
     }
 
