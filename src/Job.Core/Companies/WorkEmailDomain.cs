@@ -8,17 +8,20 @@ namespace Job.Core.Companies;
 /// </summary>
 public static partial class WorkEmailDomain
 {
-    /// <summary>Free public providers from AUTH-01-11. Extra entries come from configuration.</summary>
+    /// <summary>
+    /// Free public providers (AUTH-01-11 lists the minimum). Extra entries come from configuration.
+    /// Keep this list identical to auth-svc's <c>WorkEmailPolicy.DefaultFreeEmailDomains</c>
+    /// (job-platform-auth-svc/src/Auth.Core/Security/WorkEmailPolicy.cs).
+    /// </summary>
     public static readonly IReadOnlyList<string> DefaultBlocklist =
     [
-        "gmail.com",
-        "yahoo.com",
-        "outlook.com",
-        "hotmail.com",
-        "live.com",
-        "icloud.com",
-        "aol.com",
-        "proton.me",
+        "gmail.com", "googlemail.com", "gmail.com.vn",
+        "yahoo.com", "yahoo.com.vn", "ymail.com", "rocketmail.com",
+        "outlook.com", "outlook.com.vn", "hotmail.com", "hotmail.com.vn", "live.com", "msn.com",
+        "icloud.com", "me.com", "mac.com",
+        "aol.com", "proton.me", "protonmail.com", "pm.me",
+        "gmx.com", "gmx.net", "mail.com", "zoho.com", "zohomail.com", "yandex.com", "yandex.ru",
+        "mail.ru", "qq.com", "163.com", "126.com", "tutanota.com", "tuta.io", "fastmail.com",
     ];
 
     /// <summary>
