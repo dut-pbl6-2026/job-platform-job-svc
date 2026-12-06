@@ -41,9 +41,20 @@ public sealed class SelfServeDomainAndStateTests
         Assert.Null(WorkEmailDomain.FromEmail("no-at-sign"));
     }
 
+    // Same list as auth-svc's WorkEmailPolicy; both services must block the same providers.
+    public static TheoryData<string> FreeProviders => new()
+    {
+        "gmail.com", "googlemail.com", "gmail.com.vn",
+        "yahoo.com", "yahoo.com.vn", "ymail.com", "rocketmail.com",
+        "outlook.com", "outlook.com.vn", "hotmail.com", "hotmail.com.vn", "live.com", "msn.com",
+        "icloud.com", "me.com", "mac.com",
+        "aol.com", "proton.me", "protonmail.com", "pm.me",
+        "gmx.com", "gmx.net", "mail.com", "zoho.com", "zohomail.com", "yandex.com", "yandex.ru",
+        "mail.ru", "qq.com", "163.com", "126.com", "tutanota.com", "tuta.io", "fastmail.com",
+    };
+
     [Theory]
-    [InlineData("gmail.com")]
-    [InlineData("proton.me")]
+    [MemberData(nameof(FreeProviders))]
     public void IsBlocked_DefaultFreeProvidersAreBlocked(string domain) =>
         Assert.True(WorkEmailDomain.IsBlocked(domain));
 
@@ -238,6 +249,31 @@ public sealed class SelfServeCompanyEndpointTests : IDisposable
         Assert.Null(await DomainMatch("unverified.com"));
         Assert.Null(await DomainMatch("gmail.com"));
         Assert.Null(await DomainMatch("not a domain"));
+    }
+
+    [Theory]
+    [InlineData("yahoo.com.vn")]
+    [InlineData("protonmail.com")]
+    [InlineData("pm.me")]
+    public async Task DomainMatch_NeverMatchesRegionalFreeProviders(string domain)
+    {
+        // A company holding a free-provider domain (created before the list grew) must not absorb new sign-ups.
+        await _db.Companies.AddAsync(new Company($"Held {domain}", Guid.NewGuid(), emailDomain: domain, verified: true));
+        await _db.SaveChangesAsync();
+
+        Assert.Null(await DomainMatch(domain));
+    }
+
+    [Theory]
+    [InlineData("yahoo.com.vn")]
+    [InlineData("protonmail.com")]
+    [InlineData("pm.me")]
+    public async Task CreateCompanyForFounder_RefusesRegionalFreeProviders(string domain)
+    {
+        var result = await CreateForFounder("Free Co", null, Guid.NewGuid(), domain);
+
+        Assert.Equal(422, ((IStatusCodeHttpResult)result).StatusCode);
+        Assert.Equal("WORK_EMAIL_REQUIRED", ErrorCode(result));
     }
 
     [Fact]
