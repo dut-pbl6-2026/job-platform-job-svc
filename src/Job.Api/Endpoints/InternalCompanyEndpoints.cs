@@ -236,8 +236,9 @@ public static class InternalCompanyEndpoints
 
     /// <summary>
     /// POST /api/internal/company-join-requests/{id}/support-decision: platform support decides an escalated request
-    /// (AUTH-01-14). Approve links the account through auth-svc first, then makes it the Company admin and revokes the
-    /// previous admin's unused invite codes. The request stays Escalated when auth-svc is unavailable.
+    /// (AUTH-01-14). Approve saves the decision first (guarded by the row version, so a concurrent decision gets 409),
+    /// links the account through auth-svc, then makes it the Company admin and revokes the previous admin's unused
+    /// invite codes. When the link fails the decision is taken back and the request is Escalated again.
     /// </summary>
     public static async Task<IResult> SupportDecisionAsync(
         Guid id,
@@ -274,11 +275,29 @@ public static class InternalCompanyEndpoints
             if (company is null)
                 return ApiErrors.Error(404, "COMPANY_NOT_FOUND", "Company not found.");
 
-            var link = await linker.LinkCompanyAsync(joinRequest.UserId, company.Id, ct);
-            if (link == LinkCompanyResult.AlreadyHasCompany)
-                return ApiErrors.Error(409, AccountAlreadyHasCompanyError, "The requester already belongs to another company.");
-            if (link == LinkCompanyResult.Unavailable)
-                return ApiErrors.Error(503, LinkUnavailableError, "The account service could not link the company. Retry later.");
+            // Reserve the decision before calling auth-svc; a decision saved since our read makes this fail.
+            joinRequest.DecideBySupport(approve: true, reason, now);
+            if (!await CompanyJoinRequestEndpoints.TrySaveDecisionAsync(db, ct))
+                return ApiErrors.Error(409, JoinRequestStateInvalidError, "The join request was decided at the same time. Reload it.");
+
+            LinkCompanyResult link;
+            try
+            {
+                link = await linker.LinkCompanyAsync(joinRequest.UserId, company.Id, ct);
+            }
+            catch
+            {
+                await UndoSupportApprovalAsync(db, joinRequest);
+                throw;
+            }
+
+            if (link != LinkCompanyResult.Linked)
+            {
+                await UndoSupportApprovalAsync(db, joinRequest);
+                return link == LinkCompanyResult.AlreadyHasCompany
+                    ? ApiErrors.Error(409, AccountAlreadyHasCompanyError, "The requester already belongs to another company.")
+                    : ApiErrors.Error(503, LinkUnavailableError, "The account service could not link the company. Retry later.");
+            }
 
             var previousAdmin = company.CreatedBy;
             if (previousAdmin != joinRequest.UserId)
@@ -290,14 +309,17 @@ public static class InternalCompanyEndpoints
                 foreach (var code in unused)
                     code.RevokeUnused(now, InviteCode.RevokeReasonAdminChanged);
             }
-            joinRequest.DecideBySupport(approve: true, reason, now);
+
+            // The account is linked: finish the transfer even if the caller has gone away.
+            await db.SaveChangesAsync(CancellationToken.None);
         }
         else
         {
             joinRequest.DecideBySupport(approve: false, reason, now);
+            if (!await CompanyJoinRequestEndpoints.TrySaveDecisionAsync(db, ct))
+                return ApiErrors.Error(409, JoinRequestStateInvalidError, "The join request was decided at the same time. Reload it.");
         }
 
-        await db.SaveChangesAsync(ct);
         loggerFactory.CreateLogger("InternalCompanyEndpoints").LogInformation(
             "Support decision {Decision} on join request {JoinRequestId} (company {CompanyId}, user {UserId}), reason {Reason}, operator {Operator}, at {DecidedAt:O}.",
             approve ? "approve" : "reject", joinRequest.Id, joinRequest.CompanyId, joinRequest.UserId,
@@ -305,6 +327,12 @@ public static class InternalCompanyEndpoints
 
         return Results.Ok(new JoinRequestResponse(
             joinRequest.Id, joinRequest.CompanyId, joinRequest.UserId, joinRequest.Status.ToString(), joinRequest.ExpiresAt));
+    }
+
+    private static async Task UndoSupportApprovalAsync(JobDbContext db, CompanyJoinRequest joinRequest)
+    {
+        joinRequest.UndoSupportApproval();
+        await db.SaveChangesAsync(CancellationToken.None);
     }
 
     private static IResult ConflictResult(CompanyConflict conflict) => conflict switch
