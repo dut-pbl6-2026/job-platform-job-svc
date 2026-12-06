@@ -8,7 +8,8 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
-using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Job.Tests;
 
@@ -117,6 +118,81 @@ public sealed class JoinRequestConcurrencyTests
         Assert.Equal(CompanyJoinRequestStatus.Pending, stored.Status);
         Assert.Null(stored.DecidedBy);
         Assert.Null(stored.DecidedAt);
+    }
+
+    [Fact]
+    public async Task SupportApprove_WhenASupportRejectIsSavedFirst_IsRefusedWithoutLinkingTheAccount()
+    {
+        var escalatedId = await SeedEscalatedAsync();
+        await using var db = NewContext(new BeforeFirstSave(async () =>
+        {
+            await using var other = NewContext();
+            var result = await SupportDecision(other, escalatedId, "reject", new CallbackLinker(() => Task.CompletedTask));
+            Assert.Equal(200, StatusOf(result));
+        }));
+        var linker = new CallbackLinker(() => Task.CompletedTask);
+
+        var approve = await SupportDecision(db, escalatedId, "approve", linker);
+
+        Assert.Equal(409, StatusOf(approve));
+        Assert.Equal(0, linker.Calls);
+        await using var check = NewContext();
+        Assert.Equal(CompanyJoinRequestStatus.SupportRejected, (await check.CompanyJoinRequests.SingleAsync(r => r.Id == escalatedId)).Status);
+        Assert.Equal(Admin, (await check.Companies.SingleAsync()).CreatedBy);
+    }
+
+    [Fact]
+    public async Task SupportApprove_StaysEscalatedAndKeepsTheAdmin_WhenTheAccountIsNotLinked()
+    {
+        var escalatedId = await SeedEscalatedAsync();
+        await using var db = NewContext();
+
+        var approve = await SupportDecision(db, escalatedId, "approve",
+            new CallbackLinker(() => Task.CompletedTask, LinkCompanyResult.Unavailable));
+
+        Assert.Equal(503, StatusOf(approve));
+        await using var check = NewContext();
+        Assert.Equal(CompanyJoinRequestStatus.Escalated, (await check.CompanyJoinRequests.SingleAsync(r => r.Id == escalatedId)).Status);
+        Assert.Equal(Admin, (await check.Companies.SingleAsync()).CreatedBy);
+    }
+
+    [Fact]
+    public async Task SupportApprove_TransfersTheAdmin_WhenTheAccountIsLinked()
+    {
+        var escalatedId = await SeedEscalatedAsync();
+        await using var db = NewContext();
+
+        var approve = await SupportDecision(db, escalatedId, "approve", new CallbackLinker(() => Task.CompletedTask));
+
+        Assert.Equal(200, StatusOf(approve));
+        await using var check = NewContext();
+        Assert.Equal(CompanyJoinRequestStatus.SupportApproved, (await check.CompanyJoinRequests.SingleAsync(r => r.Id == escalatedId)).Status);
+        Assert.Equal(EscalatedRequester, (await check.Companies.SingleAsync()).CreatedBy);
+    }
+
+    private static readonly Guid EscalatedRequester = Guid.NewGuid();
+    private const string InternalToken = "test-auth-caller-token";
+
+    private async Task<Guid> SeedEscalatedAsync()
+    {
+        await using var db = NewContext();
+        var request = new CompanyJoinRequest(_companyId, EscalatedRequester, DateTimeOffset.UtcNow.AddDays(-10), TimeSpan.FromDays(7));
+        request.Escalate(DateTimeOffset.UtcNow);
+        db.CompanyJoinRequests.Add(request);
+        await db.SaveChangesAsync();
+        return request.Id;
+    }
+
+    private static Task<IResult> SupportDecision(JobDbContext db, Guid id, string decision, IAuthCompanyLinker linker)
+    {
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Headers.Authorization = $"Bearer {InternalToken}";
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { [InternalStatsEndpoints.AuthCallerTokenKey] = InternalToken })
+            .Build();
+        return InternalCompanyEndpoints.SupportDecisionAsync(
+            id, new InternalCompanyEndpoints.SupportDecisionRequest(decision, "checked", "support-operator"),
+            ctx, db, config, linker, NullLoggerFactory.Instance, CancellationToken.None);
     }
 
     private JobDbContext NewContext(IInterceptor? interceptor = null)
