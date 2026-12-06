@@ -22,6 +22,8 @@ public enum CompanyJoinRequestStatus
 public class CompanyJoinRequest : Entity
 {
     public const int DecisionReasonMaxLength = 500;
+    public const int RequesterEmailMaxLength = 256;
+    public const int RequesterNameMaxLength = 128;
 
     public Guid CompanyId { get; private set; }
     public Guid UserId { get; private set; }
@@ -31,9 +33,22 @@ public class CompanyJoinRequest : Entity
     public DateTimeOffset? DecidedAt { get; private set; }
     public string? DecisionReason { get; private set; }
 
+    /// <summary>
+    /// Email and full name of the requesting account, as auth-svc knew them when it created the request, so
+    /// the company admin can see who is asking. Null for requests created before auth-svc sent them.
+    /// </summary>
+    public string? RequesterEmail { get; private set; }
+    public string? RequesterName { get; private set; }
+
     private CompanyJoinRequest() { }
 
-    public CompanyJoinRequest(Guid companyId, Guid userId, DateTimeOffset createdAt, TimeSpan waitingPeriod)
+    public CompanyJoinRequest(
+        Guid companyId,
+        Guid userId,
+        DateTimeOffset createdAt,
+        TimeSpan waitingPeriod,
+        string? requesterEmail = null,
+        string? requesterName = null)
     {
         if (companyId == Guid.Empty)
             throw new ArgumentException("CompanyId is required.", nameof(companyId));
@@ -44,6 +59,8 @@ public class CompanyJoinRequest : Entity
 
         CompanyId = companyId;
         UserId = userId;
+        RequesterEmail = Clean(requesterEmail, RequesterEmailMaxLength);
+        RequesterName = Clean(requesterName, RequesterNameMaxLength);
         Status = CompanyJoinRequestStatus.Pending;
         ExpiresAt = createdAt + waitingPeriod;
         CreatedAt = createdAt.UtcDateTime;
@@ -130,5 +147,13 @@ public class CompanyJoinRequest : Entity
         if (string.IsNullOrEmpty(trimmed))
             return null;
         return trimmed.Length <= DecisionReasonMaxLength ? trimmed : trimmed[..DecisionReasonMaxLength];
+    }
+
+    private static string? Clean(string? value, int maxLength)
+    {
+        var trimmed = value?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return null;
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 }

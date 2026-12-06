@@ -133,6 +133,56 @@ public sealed class SelfServeHttpTests
         Assert.Equal(HttpStatusCode.Forbidden, notAdmin.StatusCode);
     }
 
+    [Fact]
+    public async Task JoinRequest_ListShowsTheRequesterNameAndEmailSentByAuth()
+    {
+        await using var host = await JobApiTestHost.StartAsync();
+        var companyId = await VerifiedCompanyAsync(host);
+
+        using var create = await Send(host, "/api/internal/company-join-requests",
+            $"Bearer {JobApiTestHost.AuthInternalToken}",
+            new { userId = Invitee, companyId, requesterEmail = " an.nguyen@acme.example ", requesterName = " Nguyễn Văn An " });
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+
+        var item = await SingleJoinRequestAsync(host, companyId);
+        Assert.Equal("an.nguyen@acme.example", item.GetProperty("requesterEmail").GetString());
+        Assert.Equal("Nguyễn Văn An", item.GetProperty("requesterName").GetString());
+    }
+
+    [Fact]
+    public async Task JoinRequest_WithoutRequesterDetails_ListsThemAsNull()
+    {
+        await using var host = await JobApiTestHost.StartAsync();
+        var companyId = await VerifiedCompanyAsync(host);
+
+        using var create = await Send(host, "/api/internal/company-join-requests",
+            $"Bearer {JobApiTestHost.AuthInternalToken}", new { userId = Invitee, companyId });
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+
+        var item = await SingleJoinRequestAsync(host, companyId);
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("requesterEmail").ValueKind);
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("requesterName").ValueKind);
+    }
+
+    private static async Task<Guid> VerifiedCompanyAsync(JobApiTestHost host)
+    {
+        var companyId = await host.CreateCompanyAsync(Founder, "Acme Corp");
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<Job.Infrastructure.Data.JobDbContext>();
+        var company = await db.Companies.FindAsync(companyId);
+        company!.Verify();
+        await db.SaveChangesAsync();
+        return companyId;
+    }
+
+    private static async Task<JsonElement> SingleJoinRequestAsync(JobApiTestHost host, Guid companyId)
+    {
+        using var list = await host.SendAsync(HttpMethod.Get, $"/api/companies/{companyId}/join-requests", Founder, "Recruiter");
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        var items = (await list.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items");
+        return Assert.Single(items.EnumerateArray());
+    }
+
     private static Task<HttpResponseMessage> Send(JobApiTestHost host, string route, string authorization, object? body = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, route)

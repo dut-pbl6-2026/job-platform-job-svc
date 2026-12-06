@@ -57,7 +57,12 @@ public static class InternalCompanyEndpoints
     // would otherwise bind an all-zero Guid and link the founder to no company.
     public sealed record CreateCompanyResponse(Guid CompanyId, string EmailDomain, bool Verified);
 
-    public sealed record CreateJoinRequestRequest(Guid UserId, Guid CompanyId);
+    // RequesterEmail/RequesterName are optional so an auth-svc that does not send them yet keeps working.
+    public sealed record CreateJoinRequestRequest(
+        Guid UserId,
+        Guid CompanyId,
+        string? RequesterEmail = null,
+        string? RequesterName = null);
 
     // auth-svc calls this during verification; the SRS names the identifier { joinRequestId }.
     public sealed record JoinRequestResponse(Guid JoinRequestId, Guid CompanyId, Guid UserId, string Status, DateTimeOffset ExpiresAt);
@@ -207,7 +212,9 @@ public static class InternalCompanyEndpoints
             request.CompanyId,
             request.UserId,
             DateTimeOffset.UtcNow,
-            CompanySignUpSettings.ReadJoinRequestWaitingPeriod(config));
+            CompanySignUpSettings.ReadJoinRequestWaitingPeriod(config),
+            request.RequesterEmail,
+            request.RequesterName);
         db.CompanyJoinRequests.Add(entity);
         try
         {
