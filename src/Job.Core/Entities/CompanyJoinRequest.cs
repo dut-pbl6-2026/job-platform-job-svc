@@ -22,6 +22,8 @@ public enum CompanyJoinRequestStatus
 public class CompanyJoinRequest : Entity
 {
     public const int DecisionReasonMaxLength = 500;
+    public const int RequesterEmailMaxLength = 256;
+    public const int RequesterNameMaxLength = 128;
 
     public Guid CompanyId { get; private set; }
     public Guid UserId { get; private set; }
@@ -31,9 +33,28 @@ public class CompanyJoinRequest : Entity
     public DateTimeOffset? DecidedAt { get; private set; }
     public string? DecisionReason { get; private set; }
 
+    /// <summary>
+    /// Email and full name of the requesting account, as auth-svc knew them when it created the request, so
+    /// the company admin can see who is asking. Null for requests created before auth-svc sent them.
+    /// </summary>
+    public string? RequesterEmail { get; private set; }
+    public string? RequesterName { get; private set; }
+
+    /// <summary>
+    /// Optimistic concurrency token, bumped by every state change (the expiry job bumps it too). Two decisions
+    /// read from the same version cannot both be saved.
+    /// </summary>
+    public int Version { get; private set; }
+
     private CompanyJoinRequest() { }
 
-    public CompanyJoinRequest(Guid companyId, Guid userId, DateTimeOffset createdAt, TimeSpan waitingPeriod)
+    public CompanyJoinRequest(
+        Guid companyId,
+        Guid userId,
+        DateTimeOffset createdAt,
+        TimeSpan waitingPeriod,
+        string? requesterEmail = null,
+        string? requesterName = null)
     {
         if (companyId == Guid.Empty)
             throw new ArgumentException("CompanyId is required.", nameof(companyId));
@@ -44,6 +65,8 @@ public class CompanyJoinRequest : Entity
 
         CompanyId = companyId;
         UserId = userId;
+        RequesterEmail = Clean(requesterEmail, RequesterEmailMaxLength);
+        RequesterName = Clean(requesterName, RequesterNameMaxLength);
         Status = CompanyJoinRequestStatus.Pending;
         ExpiresAt = createdAt + waitingPeriod;
         CreatedAt = createdAt.UtcDateTime;
@@ -87,7 +110,7 @@ public class CompanyJoinRequest : Entity
         if (EffectiveStatus(now) != CompanyJoinRequestStatus.Expired)
             throw new InvalidOperationException("Only an expired join request can be escalated.");
         Status = CompanyJoinRequestStatus.Escalated;
-        Touch();
+        Changed();
     }
 
     /// <summary>Stores Expired for a Pending request whose waiting period has passed (daily job).</summary>
@@ -96,7 +119,7 @@ public class CompanyJoinRequest : Entity
         if (Status != CompanyJoinRequestStatus.Pending)
             throw new InvalidOperationException("Only a pending join request is marked expired.");
         Status = CompanyJoinRequestStatus.Expired;
-        Touch();
+        Changed();
     }
 
     /// <summary>Support decision on an escalated request. The caller has already linked the account.</summary>
@@ -107,7 +130,33 @@ public class CompanyJoinRequest : Entity
         Status = approve ? CompanyJoinRequestStatus.SupportApproved : CompanyJoinRequestStatus.SupportRejected;
         DecidedAt = now;
         DecisionReason = Truncate(reason);
-        Touch();
+        Changed();
+    }
+
+    /// <summary>
+    /// Takes back an approval whose account link failed in auth-svc, so the request is Pending again and the
+    /// admin can retry. Approval is saved before the link call; this is its compensation.
+    /// </summary>
+    public void UndoApproval()
+    {
+        if (Status != CompanyJoinRequestStatus.Approved)
+            throw new InvalidOperationException("Only an approved join request can be reopened.");
+        Status = CompanyJoinRequestStatus.Pending;
+        DecidedBy = null;
+        DecidedAt = null;
+        DecisionReason = null;
+        Changed();
+    }
+
+    /// <summary>Takes back a support approval whose account link failed; the request is Escalated again.</summary>
+    public void UndoSupportApproval()
+    {
+        if (Status != CompanyJoinRequestStatus.SupportApproved)
+            throw new InvalidOperationException("Only a support-approved join request can be reopened.");
+        Status = CompanyJoinRequestStatus.Escalated;
+        DecidedAt = null;
+        DecisionReason = null;
+        Changed();
     }
 
     private void EnsureDecidable(DateTimeOffset now)
@@ -121,6 +170,12 @@ public class CompanyJoinRequest : Entity
         DecidedBy = decidedBy;
         DecidedAt = now;
         DecisionReason = Truncate(reason);
+        Changed();
+    }
+
+    private void Changed()
+    {
+        Version++;
         Touch();
     }
 
@@ -130,5 +185,13 @@ public class CompanyJoinRequest : Entity
         if (string.IsNullOrEmpty(trimmed))
             return null;
         return trimmed.Length <= DecisionReasonMaxLength ? trimmed : trimmed[..DecisionReasonMaxLength];
+    }
+
+    private static string? Clean(string? value, int maxLength)
+    {
+        var trimmed = value?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return null;
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 }

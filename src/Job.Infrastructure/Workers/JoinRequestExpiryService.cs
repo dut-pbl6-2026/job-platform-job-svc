@@ -57,6 +57,7 @@ public sealed class JoinRequestExpiryService : BackgroundService
             .Where(r => r.Status == CompanyJoinRequestStatus.Pending && r.ExpiresAt <= now)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(r => r.Status, CompanyJoinRequestStatus.Expired)
+                .SetProperty(r => r.Version, r => r.Version + 1)
                 .SetProperty(r => r.UpdatedAt, now.UtcDateTime), ct);
     }
 }
