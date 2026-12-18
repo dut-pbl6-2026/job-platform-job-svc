@@ -175,6 +175,8 @@ public class JobDbContext : DbContext
             e.Property(x => x.DecisionReason).HasMaxLength(CompanyJoinRequest.DecisionReasonMaxLength);
             e.Property(x => x.RequesterEmail).HasMaxLength(CompanyJoinRequest.RequesterEmailMaxLength);
             e.Property(x => x.RequesterName).HasMaxLength(CompanyJoinRequest.RequesterNameMaxLength);
+            // Concurrent approve/reject: a save from a stale read fails instead of overwriting the other decision.
+            e.Property(x => x.Version).IsConcurrencyToken();
             e.HasIndex(x => x.UserId).IsUnique();
             e.HasIndex(x => x.CompanyId);
             e.HasIndex(x => x.ExpiresAt);

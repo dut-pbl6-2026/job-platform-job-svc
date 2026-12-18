@@ -104,8 +104,10 @@ public static class CompanyJoinRequestEndpoints
     }
 
     /// <summary>
-    /// Admin approval (AUTH-01-12). The request becomes Approved only after auth-svc links the account. On an
-    /// auth-svc failure it stays Pending, and the admin may retry.
+    /// Admin approval (AUTH-01-12). The approval is saved first (guarded by the row version, so a concurrent
+    /// reject or approve gets 409), then auth-svc links the account. When the link fails the approval is taken
+    /// back and the request is Pending again, so the admin may retry. A rejected request therefore never has a
+    /// linked account.
     /// </summary>
     public static async Task<IResult> ApproveJoinRequest(
         Guid id,
@@ -130,17 +132,29 @@ public static class CompanyJoinRequestEndpoints
         if (joinRequest.EffectiveStatus(now) != CompanyJoinRequestStatus.Pending)
             return ApiErrors.Error(409, StateInvalidError, "Only a pending, unexpired join request can be approved.");
 
-        var link = await linker.LinkCompanyAsync(joinRequest.UserId, id, ct);
-        if (link == LinkCompanyResult.AlreadyHasCompany)
-            return ApiErrors.Error(409, AccountAlreadyHasCompanyError, "The requester already belongs to another company.");
-        if (link == LinkCompanyResult.Unavailable)
-            return ApiErrors.Error(503, LinkUnavailableError, "The account service could not link the company. Retry later.");
+        // Reserve the decision before calling auth-svc. A reject saved since our read makes this fail.
+        joinRequest.Approve(userId.Value, now);
+        if (!await TrySaveDecisionAsync(db, ct))
+            return DecidedElsewhere();
 
-        if (joinRequest.EffectiveStatus(DateTimeOffset.UtcNow) != CompanyJoinRequestStatus.Pending)
-            return ApiErrors.Error(409, StateInvalidError, "The join request is no longer pending.");
-        joinRequest.Approve(userId.Value, DateTimeOffset.UtcNow);
-        await db.SaveChangesAsync(ct);
-        return Results.Ok(new { id = joinRequest.Id, status = joinRequest.Status.ToString() });
+        LinkCompanyResult link;
+        try
+        {
+            link = await linker.LinkCompanyAsync(joinRequest.UserId, id, ct);
+        }
+        catch
+        {
+            await UndoApprovalAsync(db, joinRequest);
+            throw;
+        }
+
+        if (link == LinkCompanyResult.Linked)
+            return Results.Ok(new { id = joinRequest.Id, status = joinRequest.Status.ToString() });
+
+        await UndoApprovalAsync(db, joinRequest);
+        return link == LinkCompanyResult.AlreadyHasCompany
+            ? ApiErrors.Error(409, AccountAlreadyHasCompanyError, "The requester already belongs to another company.")
+            : ApiErrors.Error(503, LinkUnavailableError, "The account service could not link the company. Retry later.");
     }
 
     public static async Task<IResult> RejectJoinRequest(
@@ -167,8 +181,34 @@ public static class CompanyJoinRequestEndpoints
             return ApiErrors.Error(409, StateInvalidError, "Only a pending, unexpired join request can be rejected.");
 
         joinRequest.Reject(userId.Value, now, body?.Reason);
-        await db.SaveChangesAsync(ct);
+        if (!await TrySaveDecisionAsync(db, ct))
+            return DecidedElsewhere();
         return Results.Ok(new { id = joinRequest.Id, status = joinRequest.Status.ToString() });
+    }
+
+    /// <summary>Saves a decision; false when another decision changed the row since it was read.</summary>
+    internal static async Task<bool> TrySaveDecisionAsync(JobDbContext db, CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return false;
+        }
+    }
+
+    private static IResult DecidedElsewhere() =>
+        ApiErrors.Error(409, StateInvalidError, "The join request was decided or changed at the same time. Reload it.");
+
+    // Compensation after a failed link. Not cancellable: stopping half-way would leave an Approved request with no
+    // linked account. Only this request's approval can have changed the row since the reservation.
+    private static async Task UndoApprovalAsync(JobDbContext db, CompanyJoinRequest joinRequest)
+    {
+        joinRequest.UndoApproval();
+        await db.SaveChangesAsync(CancellationToken.None);
     }
 
     public static async Task<IResult> GetMyJoinRequest(HttpContext ctx, JobDbContext db, CancellationToken ct)
