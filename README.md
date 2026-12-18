@@ -143,7 +143,7 @@ The Dockerfile restores `JobPlatform.SharedKernel` from GitHub Packages through 
 | `AUTH_SERVICE_URL` | — | auth-svc base URL for the join-request link-company call |
 | `AUTH_INTERNAL_TOKEN_FOR_JOB` | — | bearer token job-svc presents on auth-svc `/api/internal/users/{id}/link-company` |
 | `COMPANY_JOIN_REQUEST_TTL_DAYS` | `7` | join-request waiting period; expiry is computed on read and stored by a daily job |
-| `COMPANY_EMAIL_DOMAIN_BLOCKLIST` | — | optional extra free-provider domains (comma separated) added to the built-in list |
+| `COMPANY_EMAIL_DOMAIN_BLOCKLIST` | — | optional extra free-provider domains (comma separated) added to the built-in list. The built-in list (`WorkEmailDomain.DefaultBlocklist`) must stay identical to auth-svc's `WorkEmailPolicy`; change both together |
 | `INVITE_CODE_TTL_DAYS` | `7` | lifetime of a recruiter invite code (AUTH-01-09); single use |
 | `APP_INTERNAL_TOKEN_FOR_JOB` | — | bearer token job-svc presents to app-svc `/api/internal/applications` (backfill) |
 | `KAFKA_TOPIC_APPLICATION_EVENTS` | `application-events` | |
