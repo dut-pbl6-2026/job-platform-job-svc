@@ -7,7 +7,7 @@ Job service for **Vietnam Job Platform** (`pbl6`) — `dut-pbl6-2026`. `Job CRUD
 - `src/Job.Api` — Web API `Swagger` `health` `migrate` command
 - `src/Job.Core` — Domain (`Job` `Category` `Company` `SavedJob` `CompanyJoinRequest` `InviteCode` `JobInteraction` `: Entity`)
 - `src/Job.Infrastructure` — `JobDbContext` `Npgsql` `Migrations` `SeedData`
-- `tests` — `xunit` entity tests
+- `tests` — `xunit` unit & integration tests
 - GitHub Packages feed (`nuget.config`) — `JobPlatform.SharedKernel 0.4.0`; restore needs `GITHUB_TOKEN` with `read:packages`
 
 ## Prerequisites

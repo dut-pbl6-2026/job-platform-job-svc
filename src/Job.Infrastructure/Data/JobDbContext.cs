@@ -14,7 +14,6 @@ public class JobDbContext : DbContext
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<SavedJob> SavedJobs => Set<SavedJob>();
 
-    // feat(admin): transactional outbox — Slice 3
     public DbSet<OutboxEvent> OutboxEvents => Set<OutboxEvent>();
 
     // PBL6-10: recommendation read model fed by app-svc application events + backfill.

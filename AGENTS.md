@@ -17,7 +17,7 @@ Agent uses `mise exec -- dotnet ...` / `mise exec -- infisical ...` due to non-i
 
 ## Scope
 
-`PBL6-17` MUST `JOB-01` — Job CRUD + Category management, `Port 5002` `net10.0` `YARP gateway`. Owner TM2 W2. DB `job_platform_job`.
+`PBL6-17` MUST `JOB-01` — Job CRUD + Category management, `Port 5002` `net10.0`. Owner TM2 W2. DB `job_platform_job`.
 
 ## Architecture — clean Api/Core/Infrastructure
 
@@ -50,18 +50,18 @@ Dependency: `Api → Infrastructure → Core → SharedKernel` (`PackageReferenc
 
 Gateway validates JWT before forwarding `X-User-Id` / `X-User-Role` headers. Job service also validates the bearer itself outside Development (`Auth/JwtBearerRs256.cs`, RS256 only, keys from auth-svc's JWKS via `Jwt__MetadataAddress`, no shared secret). Identity still comes from the gateway headers: when reading identity: `context.Request.Headers["X-User-Id"]` → `Guid.Parse(...)`. Validate non-empty headers on every protected endpoint.
 
-Validate in `Program.cs` (when JWT Bearer is added in W2): `ValidateIssuer=true Audience=job-platform ClockSkew=Zero`. Reference: `shared/JwtOptions.cs SectionName=Jwt`.
+Validation lives in `JwtBearerRs256.cs`: `ValidateIssuer=true Audience=job-platform ClockSkew=Zero` (`SEC-01`). Reference: `shared/JwtOptions.cs SectionName=Jwt`.
 
 ## Security (SRS 6 `SEC-*`)
 
 - `SEC-05 SQLi` — always use EF Core parameterized queries (`FromSql` with interpolation or `SqlParameter`), never raw string concat.
 - `SEC-05 CSRF` — API is stateless JWT; no form-based auth, CSRF N/A. Validate `Content-Type: application/json` on POST/PUT.
-- `SEC-06 rate limit` — 100 req/min per IP+user via gateway (GW-01); no local rate limit needed in W1.
+- `SEC-06 rate limit` — 100 req/min per IP+user via gateway (GW-01); no local rate limit needed.
 - `SEC-10 CORS` — trusted origins enforced by gateway; no CORS config in job-svc.
 
 ## Reliability (NFR `REL-01`)
 
-- Retry 3× with exponential backoff on transient DB errors (Polly or EF resilience strategy — add in W2 with Kafka).
+- Retry 3× with exponential backoff on transient DB errors (Polly or EF resilience strategy).
 - DB pooling: `MaxPoolSize=20` via connection string env (`DATABASE_URL_JOB`), not hardcoded.
 - Schema migration is a separate deploy step: `dotnet Job.Api.dll migrate` (`Bootstrap/MigrateCommand.cs`) exits non-zero on failure; the web host never migrates on startup. An unmigrated DB → requests fail, so the compose `job-migrate` service must succeed before `job` starts.
 
@@ -89,11 +89,9 @@ Validate in `Program.cs` (when JWT Bearer is added in W2): `ValidateIssuer=true 
 }
 ```
 
-For W2 `feat/job-crud-api`: extend `ProblemDetails` with `timestamp` + `path` + `details` via `IProblemDetailsService` or a custom `ExceptionHandler` middleware.
-
 ## Events (SRS 8.5)
 
-Publisher of `job.created`, `job.updated`, `job.deleted` events via Kafka topic `job-events` (Week 2-3, after Kafka config by TM1). Payload: `job_id, title, company_id, company_name, location, category, recruiter_id`. Consumer: `search-svc` indexes to ES, `notif-svc` sends notifications.
+Publisher of `job.created`, `job.updated`, `job.deleted` events via Kafka topic `job-events`. Payload: `job_id, title, company_id, company_name, location, category, recruiter_id`. Consumer: `search-svc` indexes to ES, `notif-svc` sends notifications.
 
 ## No hard-coding (STRICT — apply to every file you touch)
 
