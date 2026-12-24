@@ -1,3 +1,4 @@
+using Job.Core.Entities;
 using Job.Infrastructure.Data;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -26,8 +27,10 @@ public static class InternalJobEndpoints
 
     /// <summary>
     /// <c>Status</c> is the <c>JobStatus</c> enum name (Active, Pending, Rejected, Closed, Deleted).
+    /// <c>TakenDown</c> is true for a Deleted job an admin took down: it can still be restored, so app-svc
+    /// keeps its applications open. A job its recruiter deleted is Deleted with <c>TakenDown</c> false.
     /// </summary>
-    public sealed record InternalJobResponse(Guid CompanyId, string Status, string Title);
+    public sealed record InternalJobResponse(Guid CompanyId, string Status, string Title, bool TakenDown);
 
     public static async Task<IResult> GetJobAsync(
         Guid id,
@@ -47,11 +50,11 @@ public static class InternalJobEndpoints
         var job = await db.Jobs.IgnoreQueryFilters()
             .AsNoTracking()
             .Where(j => j.Id == id)
-            .Select(j => new { j.CompanyId, j.Status, j.Title })
+            .Select(j => new { j.CompanyId, j.Status, j.Title, TakenDown = j.ModerationReason != null })
             .FirstOrDefaultAsync(ct);
 
         return job is null
             ? Results.NotFound(new { message = "Job not found" })
-            : Results.Ok(new InternalJobResponse(job.CompanyId, job.Status.ToString(), job.Title));
+            : Results.Ok(new InternalJobResponse(job.CompanyId, job.Status.ToString(), job.Title, job.Status == JobStatus.Deleted && job.TakenDown));
     }
 }
