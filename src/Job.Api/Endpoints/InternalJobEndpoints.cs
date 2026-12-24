@@ -26,8 +26,9 @@ public static class InternalJobEndpoints
 
     /// <summary>
     /// <c>Status</c> is the <c>JobStatus</c> enum name (Active, Pending, Rejected, Closed, Deleted).
+    /// <c>RecruiterId</c> is the user who posted the job: app-svc puts it on application.submitted.
     /// </summary>
-    public sealed record InternalJobResponse(Guid CompanyId, string Status, string Title);
+    public sealed record InternalJobResponse(Guid CompanyId, string Status, string Title, Guid RecruiterId);
 
     public static async Task<IResult> GetJobAsync(
         Guid id,
@@ -47,11 +48,11 @@ public static class InternalJobEndpoints
         var job = await db.Jobs.IgnoreQueryFilters()
             .AsNoTracking()
             .Where(j => j.Id == id)
-            .Select(j => new { j.CompanyId, j.Status, j.Title })
+            .Select(j => new { j.CompanyId, j.Status, j.Title, j.RecruiterId })
             .FirstOrDefaultAsync(ct);
 
         return job is null
             ? Results.NotFound(new { message = "Job not found" })
-            : Results.Ok(new InternalJobResponse(job.CompanyId, job.Status.ToString(), job.Title));
+            : Results.Ok(new InternalJobResponse(job.CompanyId, job.Status.ToString(), job.Title, job.RecruiterId));
     }
 }

@@ -108,6 +108,21 @@ public sealed class InternalJobEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task Job_CarriesItsRecruiter()
+    {
+        // app-svc puts the recruiter on application.submitted so notif-svc can mail them.
+        var recruiterId = Guid.NewGuid();
+        var job = new JobPosting("Active job", "Open", Guid.NewGuid(), "Hanoi", recruiterId);
+        _db.Jobs.Add(job);
+        await _db.SaveChangesAsync();
+
+        var result = await InternalJobEndpoints.GetJobAsync(job.Id, Context($"Bearer {Token}"), _db, _config);
+
+        var body = Assert.IsType<InternalJobEndpoints.InternalJobResponse>(((IValueHttpResult)result).Value);
+        Assert.Equal(recruiterId, body.RecruiterId);
+    }
+
+    [Fact]
     public async Task UnknownJob_Returns404()
     {
         var result = await InternalJobEndpoints.GetJobAsync(
