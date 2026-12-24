@@ -29,6 +29,8 @@ public static class JobEndpoints
         group.MapGet("/{id:guid}", GetJobById);
         group.MapPut("/{id:guid}", UpdateJob);
         group.MapDelete("/{id:guid}", DeleteJob);
+        group.MapPost("/{id:guid}/close", CloseJob);
+        group.MapPost("/{id:guid}/reopen", ReopenJob);
         return app;
     }
 
@@ -266,6 +268,48 @@ public static class JobEndpoints
 
         job.SoftDelete();
         db.OutboxEvents.Add(JobOutboxEvents.Deleted(id));
+        await db.SaveChangesAsync(ct);
+        return Results.NoContent();
+    }
+
+    /// <summary>The job stops taking applications but stays listed for its recruiter, with its applicants.</summary>
+    private static Task<IResult> CloseJob(Guid id, JobDbContext db, HttpContext ctx, CancellationToken ct) =>
+        ChangeOpenState(id, db, ctx, from: JobStatus.Active, to: JobStatus.Closed, ct);
+
+    /// <summary>A closed job takes applications again. A deleted job (by its recruiter or an admin) cannot.</summary>
+    private static Task<IResult> ReopenJob(Guid id, JobDbContext db, HttpContext ctx, CancellationToken ct) =>
+        ChangeOpenState(id, db, ctx, from: JobStatus.Closed, to: JobStatus.Active, ct);
+
+    private static async Task<IResult> ChangeOpenState(
+        Guid id, JobDbContext db, HttpContext ctx, JobStatus from, JobStatus to, CancellationToken ct)
+    {
+        var (recruiterId, role) = IdentityHelper.GetIdentity(ctx);
+        if (recruiterId is null)
+            return UnauthorizedResult();
+        if (role != "Recruiter")
+            return ForbiddenResult();
+
+        var job = await db.Jobs.IgnoreQueryFilters()
+            .Include(j => j.Company)
+            .Include(j => j.Category)
+            .FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return Results.NotFound(new { message = "Job not found" });
+        if (job.RecruiterId != recruiterId.Value)
+            return ForbiddenResult("Forbidden. You do not own this job.");
+
+        // Asking for the state the job is already in changes nothing and sends nothing.
+        if (job.Status == to)
+            return Results.NoContent();
+        if (job.Status != from)
+            return Results.Json(
+                new { errorCode = "JOB_STATE_INVALID", message = $"A {job.Status} job cannot be {(to == JobStatus.Closed ? "closed" : "reopened")}." },
+                statusCode: StatusCodes.Status409Conflict);
+
+        if (to == JobStatus.Closed) job.Close();
+        else job.Reopen();
+
+        // search-svc lists Active jobs only, so this event removes or restores the job in the index.
+        db.OutboxEvents.Add(JobOutboxEvents.Updated(job, job.Company?.Name ?? string.Empty, job.Category?.Name));
         await db.SaveChangesAsync(ct);
         return Results.NoContent();
     }
