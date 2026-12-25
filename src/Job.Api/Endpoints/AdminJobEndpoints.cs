@@ -1,31 +1,28 @@
-using System.Text.Json;
 using Job.Api.Auth;
 using Job.Api.DTOs;
-using Job.Api.Services;
 using Job.Core.Entities;
 using Job.Infrastructure.Data;
+using Job.Infrastructure.Outbox;
 using Microsoft.EntityFrameworkCore;
-using SharedKernel.Events;
-using SharedKernel.Kafka;
 using JobPosting = Job.Core.Entities.Job;
 
 namespace Job.Api.Endpoints;
 
 /// <summary>
-/// Admin-only job management endpoints (feat(admin): Slice 4).
+/// Admin-only job management endpoints (feat(admin): Slice 4, moderation only).
 /// GET    /api/admin/jobs                  — paginated job list (all statuses, optional title search q)
 /// GET    /api/admin/jobs/{id}             — full job detail
 /// POST   /api/admin/jobs                  — create a job (Active, posted by the admin)
 /// PUT    /api/admin/jobs/{id}             — update any job that is not soft-deleted
 /// DELETE /api/admin/jobs/{id}             — soft delete (idempotent)
 /// DELETE /api/admin/jobs/{id}/permanent   — hard delete a soft-deleted job from the DB
-/// POST   /api/admin/jobs/{id}/approve     — approve a Pending job
-/// POST   /api/admin/jobs/{id}/reject      — reject a Pending job with reason
+/// POST   /api/admin/jobs/{id}/takedown    — take an Active/Closed job down with a required reason
+/// POST   /api/admin/jobs/{id}/restore     — restore a job taken down by moderation
 /// All endpoints require X-User-Role: Admin.
-/// Uses IgnoreQueryFilters() so Admin can see Pending and Rejected jobs.
-/// Approve/Reject write OutboxEvent atomically in the same SaveChangesAsync call.
-/// Create/update/delete publish through <see cref="KafkaJobEventPublisher"/> like the
-/// recruiter endpoints (Kafka primary, HTTP fallback), so search-svc follows the change.
+/// There is no approve/reject step: company jobs publish instantly. Moderation can only remove and restore.
+/// Uses IgnoreQueryFilters() so Admin can see soft-deleted jobs.
+/// Every write that changes a job (create, update, takedown, restore, soft and hard delete) adds its
+/// job event to the outbox in the same SaveChangesAsync call, so search-svc follows the change.
 /// </summary>
 public static class AdminJobEndpoints
 {
@@ -44,8 +41,8 @@ public static class AdminJobEndpoints
         group.MapPut("/{id:guid}", UpdateJob);
         group.MapDelete("/{id:guid}", SoftDeleteJob);
         group.MapDelete("/{id:guid}/permanent", HardDeleteJob);
-        group.MapPost("/{id:guid}/approve", ApproveJob);
-        group.MapPost("/{id:guid}/reject", RejectJob);
+        group.MapPost("/{id:guid}/takedown", TakedownJob);
+        group.MapPost("/{id:guid}/restore", RestoreJob);
         return app;
     }
 
@@ -69,7 +66,7 @@ public static class AdminJobEndpoints
         page = Math.Max(1, page);
         size = Math.Clamp(size, 1, 100);
 
-        // IgnoreQueryFilters: Admin can see all statuses including Pending/Rejected/Deleted
+        // IgnoreQueryFilters: Admin can see every status, including soft-deleted (taken down) jobs
         var query = db.Jobs.IgnoreQueryFilters()
             .AsNoTracking()
             .Include(j => j.Company)
@@ -152,7 +149,6 @@ public static class AdminJobEndpoints
         JobCreateDto dto,
         JobDbContext db,
         HttpContext ctx,
-        KafkaJobEventPublisher kafkaPublisher,
         ILoggerFactory loggerFactory,
         CancellationToken ct = default)
     {
@@ -187,17 +183,8 @@ public static class AdminJobEndpoints
         }
 
         db.Jobs.Add(job);
+        db.OutboxEvents.Add(JobOutboxEvents.Created(job, company!.Name, category?.Name));
         await db.SaveChangesAsync(ct);
-
-        var createdEvent = new JobCreatedEvent(
-            job.Id, job.Title, job.Description, job.CompanyId, company!.Name,
-            job.Location, job.SalaryMin, job.SalaryMax, job.SalaryCurrency,
-            job.CategoryId, category?.Name, job.EmploymentType, job.ExperienceLevel,
-            job.RecruiterId, job.Requirements, job.Benefits,
-            job.Status.ToString(), DateTime.UtcNow, job.CreatedAt);
-        // Detached from request cancellation: the job is already persisted.
-        await kafkaPublisher.PublishJobCreatedAsync(
-            createdEvent, company.Name, category?.Name, job.Status.ToString(), CancellationToken.None);
 
         loggerFactory.CreateLogger("AdminJobEndpoints").LogInformation(
             "Admin {AdminId} created job {JobId}.", adminId.Value, job.Id);
@@ -211,7 +198,6 @@ public static class AdminJobEndpoints
         JobUpdateDto dto,
         JobDbContext db,
         HttpContext ctx,
-        KafkaJobEventPublisher kafkaPublisher,
         ILoggerFactory loggerFactory,
         CancellationToken ct = default)
     {
@@ -241,18 +227,10 @@ public static class AdminJobEndpoints
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["request"] = [ex.Message] });
         }
 
+        // Update() never changes the status: the event carries the actual one so a Closed job
+        // edited here stays out of the active-only company listing.
+        db.OutboxEvents.Add(JobOutboxEvents.Updated(job, company!.Name, category?.Name));
         await db.SaveChangesAsync(ct);
-
-        // Update() never changes the status: publish the actual one so a Pending or
-        // Closed job edited here stays out of the public index.
-        var updatedEvent = new JobUpdatedEvent(
-            job.Id, job.Title, job.Description, job.CompanyId, company!.Name,
-            job.Location, job.SalaryMin, job.SalaryMax, job.SalaryCurrency,
-            job.CategoryId, category?.Name, job.EmploymentType, job.ExperienceLevel,
-            job.RecruiterId, job.Requirements, job.Benefits,
-            job.Status.ToString(), DateTime.UtcNow, job.CreatedAt);
-        await kafkaPublisher.PublishJobUpdatedAsync(
-            updatedEvent, company.Name, category?.Name, job.Status.ToString(), CancellationToken.None);
 
         loggerFactory.CreateLogger("AdminJobEndpoints").LogInformation(
             "Admin {AdminId} updated job {JobId}.", adminId.Value, job.Id);
@@ -265,7 +243,6 @@ public static class AdminJobEndpoints
         Guid id,
         JobDbContext db,
         HttpContext ctx,
-        KafkaJobEventPublisher kafkaPublisher,
         ILoggerFactory loggerFactory,
         CancellationToken ct = default)
     {
@@ -277,15 +254,12 @@ public static class AdminJobEndpoints
         if (job is null)
             return Results.NotFound(new { message = "Job not found." });
 
+        // Queued even when the job was already deleted: idempotent on search-svc,
+        // and it removes a document left in the index by an earlier event.
         if (job.Status != JobStatus.Deleted)
-        {
             job.SoftDelete();
-            await db.SaveChangesAsync(ct);
-        }
-
-        // Published even when the job was already deleted: idempotent on search-svc,
-        // and it removes a document left in the index by an earlier lost event.
-        await kafkaPublisher.PublishJobDeletedAsync(job.Id, CancellationToken.None);
+        db.OutboxEvents.Add(JobOutboxEvents.Deleted(job.Id));
+        await db.SaveChangesAsync(ct);
 
         loggerFactory.CreateLogger("AdminJobEndpoints").LogInformation(
             "Admin {AdminId} soft-deleted job {JobId}.", adminId.Value, job.Id);
@@ -298,7 +272,6 @@ public static class AdminJobEndpoints
         Guid id,
         JobDbContext db,
         HttpContext ctx,
-        KafkaJobEventPublisher kafkaPublisher,
         ILoggerFactory loggerFactory,
         CancellationToken ct = default)
     {
@@ -314,11 +287,10 @@ public static class AdminJobEndpoints
                 new { message = "Only a soft-deleted job can be permanently deleted. Delete it first." },
                 statusCode: 409);
 
-        // SavedJobs rows go with it (FK ON DELETE CASCADE). Queued outbox rows for this
-        // job are left alone: the publisher sends job.deleted for a job that no longer exists.
+        // SavedJobs rows go with it (FK ON DELETE CASCADE). The job.deleted row commits with the removal.
         db.Jobs.Remove(job);
+        db.OutboxEvents.Add(JobOutboxEvents.Deleted(id));
         await db.SaveChangesAsync(ct);
-        await kafkaPublisher.PublishJobDeletedAsync(id, CancellationToken.None);
 
         loggerFactory.CreateLogger("AdminJobEndpoints").LogWarning(
             "Admin {AdminId} permanently deleted job {JobId} ({Title}).", adminId.Value, id, job.Title);
@@ -353,118 +325,100 @@ public static class AdminJobEndpoints
         return (company, category, null);
     }
 
-    // ── POST /api/admin/jobs/{id}/approve ─────────────────────────────────────
-
-    private static async Task<IResult> ApproveJob(
-        Guid id,
-        ApproveJobRequest? body,
-        JobDbContext db,
-        HttpContext ctx,
-        ILoggerFactory loggerFactory,
-        CancellationToken ct = default)
-    {
-        var (adminId, role) = IdentityHelper.GetIdentity(ctx);
-        if (adminId is null) return UnauthorizedResult();
-        if (role != "Admin") return ForbiddenResult();
-
-        // IgnoreQueryFilters: find Pending jobs hidden from public query filter
-        var job = await db.Jobs.IgnoreQueryFilters()
-            .Include(j => j.Company)
-            .Include(j => j.Category)
-            .FirstOrDefaultAsync(j => j.Id == id, ct);
-
-        if (job is null)
-            return Results.NotFound(new { message = "Job not found." });
-
-        var approveResult = job.ApprovePending(adminId.Value);
-        if (!approveResult.IsSuccess)
-            return Results.Json(new { message = approveResult.Error }, statusCode: 400);
-
-        // ATOMIC: job update + outbox event in one SaveChanges (single DB transaction)
-        db.OutboxEvents.Add(BuildUpdatedOutboxEvent(job));
-
-        await db.SaveChangesAsync(ct);
-
-        loggerFactory.CreateLogger("AdminJobEndpoints").LogInformation(
-            "Admin {AdminId} approved job {JobId}. Note={Note}",
-            adminId.Value, job.Id, body?.Note);
-        return Results.Ok(new { message = "Job approved.", jobId = job.Id });
-    }
-
-    // ── POST /api/admin/jobs/{id}/reject ──────────────────────────────────────
-
-    private static async Task<IResult> RejectJob(
-        Guid id,
-        RejectJobRequest? body,
-        JobDbContext db,
-        HttpContext ctx,
-        ILoggerFactory loggerFactory,
-        CancellationToken ct = default)
-    {
-        var (adminId, role) = IdentityHelper.GetIdentity(ctx);
-        if (adminId is null) return UnauthorizedResult();
-        if (role != "Admin") return ForbiddenResult();
-
-        // Validate reason input BEFORE touching DB (fail-fast)
-        var reason = body?.Reason?.Trim();
-        if (string.IsNullOrWhiteSpace(reason))
-            return Results.Json(new { message = "Rejection reason is required." }, statusCode: 422);
-        if (reason.Length > 500)
-            return Results.Json(new { message = "Rejection reason must not exceed 500 characters." }, statusCode: 422);
-
-        var job = await db.Jobs.IgnoreQueryFilters()
-            .Include(j => j.Company)
-            .Include(j => j.Category)
-            .FirstOrDefaultAsync(j => j.Id == id, ct);
-
-        if (job is null)
-            return Results.NotFound(new { message = "Job not found." });
-
-        var rejectResult = job.RejectPending(reason, adminId.Value);
-        if (!rejectResult.IsSuccess)
-            return Results.Json(new { message = rejectResult.Error }, statusCode: 400);
-
-        // ATOMIC: job update + outbox event in one SaveChanges (single DB transaction)
-        db.OutboxEvents.Add(BuildUpdatedOutboxEvent(job));
-
-        await db.SaveChangesAsync(ct);
-
-        loggerFactory.CreateLogger("AdminJobEndpoints").LogInformation(
-            "Admin {AdminId} rejected job {JobId}.",
-            adminId.Value, job.Id);
-        return Results.Ok(new { message = "Job rejected.", jobId = job.Id });
-    }
+    // ── POST /api/admin/jobs/{id}/takedown ───────────────────────────────────
 
     /// <summary>
-    /// Builds the <c>job.updated</c> outbox record for a job whose status just changed.
-    /// The payload is serialized with <see cref="KafkaJson.Options"/> so the stored
-    /// bytes match what <c>KafkaProducerService</c> writes on the wire.
+    /// Takes a job down with a required reason. Status becomes Deleted (same state as a recruiter
+    /// soft-delete) and the reason/actor/time audit is persisted. Idempotent: a job already taken down
+    /// by moderation answers 200 without touching the stored audit.
     /// </summary>
-    private static OutboxEvent BuildUpdatedOutboxEvent(JobPosting job)
+    private static async Task<IResult> TakedownJob(
+        Guid id,
+        TakedownJobRequest? body,
+        JobDbContext db,
+        HttpContext ctx,
+        ILoggerFactory loggerFactory,
+        CancellationToken ct = default)
     {
-        var updatedEvent = new JobUpdatedEvent(
-            job.Id, job.Title, job.Description, job.CompanyId, job.Company?.Name ?? "",
-            job.Location, job.SalaryMin, job.SalaryMax, job.SalaryCurrency,
-            job.CategoryId, job.Category?.Name, job.EmploymentType, job.ExperienceLevel,
-            job.RecruiterId, job.Requirements, job.Benefits,
-            job.Status.ToString(), DateTime.UtcNow, job.CreatedAt);
+        var (adminId, role) = IdentityHelper.GetIdentity(ctx);
+        if (adminId is null) return UnauthorizedResult();
+        if (role != "Admin") return ForbiddenResult();
 
-        return new OutboxEvent(
-            eventType: JobEventTypes.Updated,
-            payload: JsonSerializer.Serialize(
-                EventEnvelope<JobUpdatedEvent>.Create(JobEventTypes.Updated, updatedEvent),
-                KafkaJson.Options),
-            aggregateId: job.Id.ToString());
+        // Validate the reason before touching the DB (fail fast).
+        var reason = body?.Reason?.Trim();
+        if (string.IsNullOrWhiteSpace(reason))
+            return Results.Json(new { message = "Takedown reason is required." }, statusCode: 422);
+        if (reason.Length > JobPosting.ModerationReasonMaxLength)
+            return Results.Json(
+                new { message = $"Takedown reason must not exceed {JobPosting.ModerationReasonMaxLength} characters." },
+                statusCode: 422);
+
+        var job = await db.Jobs.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null)
+            return Results.NotFound(new { message = "Job not found." });
+
+        // Idempotent: a repeated takedown keeps the original reason/actor/time and queues no second event.
+        // A job soft-deleted by its recruiter has no moderation record, so takedown still applies.
+        if (job.Status == JobStatus.Deleted && job.ModerationReason is not null)
+            return Results.Ok(new { message = "Job already taken down.", jobId = job.Id });
+
+        var result = job.Takedown(reason, adminId.Value);
+        if (!result.IsSuccess)
+            return Results.Json(new { message = result.Error }, statusCode: 422);
+
+        // job.deleted removes the document from search-svc (idempotent there too).
+        db.OutboxEvents.Add(JobOutboxEvents.Deleted(job.Id));
+        await db.SaveChangesAsync(ct);
+
+        loggerFactory.CreateLogger("AdminJobEndpoints").LogWarning(
+            "Admin {AdminId} took down job {JobId}. Reason={Reason}", adminId.Value, job.Id, job.ModerationReason);
+        return Results.Ok(new { message = "Job taken down.", jobId = job.Id });
+    }
+
+    // ── POST /api/admin/jobs/{id}/restore ────────────────────────────────────
+
+    /// <summary>
+    /// Restores a job that was taken down by moderation: Active again, audit cleared, and a job.updated
+    /// event re-indexes it (search-svc upserts Active documents on job.updated).
+    /// A job deleted by its recruiter has no moderation record and is not restorable (409).
+    /// </summary>
+    private static async Task<IResult> RestoreJob(
+        Guid id,
+        JobDbContext db,
+        HttpContext ctx,
+        ILoggerFactory loggerFactory,
+        CancellationToken ct = default)
+    {
+        var (adminId, role) = IdentityHelper.GetIdentity(ctx);
+        if (adminId is null) return UnauthorizedResult();
+        if (role != "Admin") return ForbiddenResult();
+
+        var job = await db.Jobs.IgnoreQueryFilters()
+            .Include(j => j.Company)
+            .Include(j => j.Category)
+            .FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null)
+            return Results.NotFound(new { message = "Job not found." });
+
+        var result = job.Restore();
+        if (!result.IsSuccess)
+            return Results.Json(new { message = result.Error }, statusCode: 409);
+
+        // job.updated with status Active: search-svc re-indexes the document.
+        db.OutboxEvents.Add(JobOutboxEvents.Updated(job, job.Company?.Name ?? "", job.Category?.Name));
+        await db.SaveChangesAsync(ct);
+
+        loggerFactory.CreateLogger("AdminJobEndpoints").LogInformation(
+            "Admin {AdminId} restored job {JobId}.", adminId.Value, job.Id);
+        return Results.Ok(new { message = "Job restored.", jobId = job.Id });
     }
 }
 
 // ── Request / Response DTOs ───────────────────────────────────────────────────
 
-/// <summary>Request body for job approval.</summary>
-public record ApproveJobRequest(string? Note);
-
-/// <summary>Request body for job rejection.</summary>
-public record RejectJobRequest(string? Reason);
+/// <summary>Request body for a moderation takedown; the reason is required.</summary>
+public record TakedownJobRequest(string? Reason);
 
 /// <summary>Admin job list item DTO (GET /api/admin/jobs).</summary>
 public record JobAdminListDto(
@@ -477,16 +431,23 @@ public record JobAdminListDto(
     string? CategoryName,
     DateTime CreatedAt,
     string Location,
-    DateTime UpdatedAt)
+    DateTime UpdatedAt,
+    string? ModerationReason,
+    Guid? ModeratedBy,
+    DateTime? ModeratedAt)
 {
     public static JobAdminListDto From(JobPosting job) => new(
         job.Id, job.Title, job.Status.ToString(),
         job.CompanyId, job.Company?.Name,
         job.RecruiterId, job.Category?.Name,
-        job.CreatedAt, job.Location, job.UpdatedAt);
+        job.CreatedAt, job.Location, job.UpdatedAt,
+        job.ModerationReason, job.ModeratedBy, job.ModeratedAt);
 }
 
-/// <summary>Admin job detail DTO (GET /api/admin/jobs/{id}) — full fields including rejection info.</summary>
+/// <summary>
+/// Admin job detail DTO (GET /api/admin/jobs/{id}) — full fields plus the moderation audit.
+/// Legacy rows converted from the removed approval flow (Rejected -&gt; Closed) carry their reason here.
+/// </summary>
 public record JobAdminDetailDto(
     Guid Id,
     string Title,
@@ -508,13 +469,10 @@ public record JobAdminDetailDto(
     int ViewCount,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    // Rejection fields
-    string? RejectionReason,
-    DateTime? RejectedAt,
-    Guid? RejectedBy,
-    // Approval fields
-    DateTime? ApprovedAt,
-    Guid? ApprovedBy)
+    // Moderation fields (takedown reason, actor and time)
+    string? ModerationReason,
+    Guid? ModeratedBy,
+    DateTime? ModeratedAt)
 {
     public static JobAdminDetailDto From(JobPosting job) => new(
         job.Id, job.Title, job.Description, job.Status.ToString(),
@@ -525,6 +483,5 @@ public record JobAdminDetailDto(
         job.EmploymentType, job.ExperienceLevel,
         job.RecruiterId, job.ViewCount,
         job.CreatedAt, job.UpdatedAt,
-        job.RejectionReason, job.RejectedAt, job.RejectedBy,
-        job.ApprovedAt, job.ApprovedBy);
+        job.ModerationReason, job.ModeratedBy, job.ModeratedAt);
 }

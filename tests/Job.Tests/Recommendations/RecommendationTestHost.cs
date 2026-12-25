@@ -61,9 +61,7 @@ internal sealed class RecommendationTestHost : IAsyncDisposable
         var dbName = "Recommendations_" + Guid.NewGuid();
         builder.Services.AddDbContext<JobDbContext>(o => o.UseInMemoryDatabase(dbName));
         builder.Services.AddProblemDetails();
-        builder.Services.AddHttpClient<SearchSyncPublisher>();
         builder.Services.AddSingleton<IKafkaProducer, NoOpKafkaProducer>();
-        builder.Services.AddSingleton<KafkaJobEventPublisher>();
         builder.Services.AddRecommendations();
 
         var app = builder.Build();
@@ -78,13 +76,18 @@ internal sealed class RecommendationTestHost : IAsyncDisposable
         using (var scope = app.Services.CreateScope())
             await SeedData.SeedCategoriesAsync(scope.ServiceProvider.GetRequiredService<JobDbContext>());
 
+        // POST /api/companies is always 409 for a Recruiter (AUTH-01-06), so the company is seeded directly.
         var recruiterId = Guid.NewGuid();
         var client = app.GetTestClient();
-        using var request = Request(HttpMethod.Post, "/api/companies", recruiterId, "Recruiter");
-        request.Content = JsonContent.Create(new { name = "Công ty ABC " + Guid.NewGuid().ToString("N")[..6] });
-        var response = await client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        var companyId = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Guid companyId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<JobDbContext>();
+            var company = new Job.Core.Entities.Company("Công ty ABC " + Guid.NewGuid().ToString("N")[..6], recruiterId);
+            db.Companies.Add(company);
+            await db.SaveChangesAsync();
+            companyId = company.Id;
+        }
 
         return new RecommendationTestHost(app, recruiterId, companyId);
     }
@@ -109,18 +112,17 @@ internal sealed class RecommendationTestHost : IAsyncDisposable
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
     }
 
-    /// <summary>Creates a job while admin approval is on, so it stays Pending.</summary>
-    public async Task<Guid> CreatePendingJobAsync(string title, Guid? categoryId, string location)
+    /// <summary>Seeds a non-Active job directly (the public API only creates Active jobs).</summary>
+    public async Task<Guid> CreateHiddenJobAsync(string title, Guid? categoryId, string location)
     {
-        _app.Configuration["FEATURE_ADMIN_APPROVAL"] = "true";
-        try
-        {
-            return await CreateJobAsync(title, categoryId, location);
-        }
-        finally
-        {
-            _app.Configuration["FEATURE_ADMIN_APPROVAL"] = "false";
-        }
+        using var scope = _app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<JobDbContext>();
+        var job = new Job.Core.Entities.Job(title, "Mô tả công việc", CompanyId, location, RecruiterId);
+        job.Close();
+        typeof(Job.Core.Entities.Job).GetProperty(nameof(Job.Core.Entities.Job.CreatedAt))!.SetValue(job, DateTime.UtcNow);
+        db.Jobs.Add(job);
+        await db.SaveChangesAsync();
+        return job.Id;
     }
 
     /// <summary>Soft-deletes through DELETE /api/jobs/{id}.</summary>

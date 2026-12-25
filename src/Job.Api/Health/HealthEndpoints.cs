@@ -10,14 +10,13 @@ public static class HealthEndpoints
     public static IServiceCollection AddJobHealthChecks(this IServiceCollection services)
     {
         services.AddHealthChecks()
-            .AddCheck<DatabaseHealthCheck>("postgres", tags: ["ready"], timeout: TimeSpan.FromSeconds(4))
-            .AddCheck<KafkaStateHealthCheck>("kafka", tags: ["ready"], timeout: TimeSpan.FromSeconds(2));
+            .AddCheck<DatabaseHealthCheck>("postgres", tags: ["ready"], timeout: TimeSpan.FromSeconds(4));
         return services;
     }
 
     public static WebApplication MapJobHealth(this WebApplication app)
     {
-        // REL-06: cheap liveness — no dependencies; contract used by Render healthCheckPath.
+        // REL-06: cheap liveness — no dependencies; contract used by the Docker healthcheck.
         app.MapGet("/health", () => Results.Ok(new { status = "ok", service = ObservabilityExtensions.ServiceName }))
            .WithTags("Health")
            .ExcludeFromDescription();

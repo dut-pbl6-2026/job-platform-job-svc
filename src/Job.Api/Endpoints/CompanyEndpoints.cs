@@ -9,9 +9,11 @@ namespace Job.Api.Endpoints;
 
 /// <summary>
 /// Company endpoints per SRS D.1 lines 220-223 and JOB-01.
-/// POST   /api/companies      — Create company (Recruiter only)
+/// POST   /api/companies      — always 409 ACCOUNT_ALREADY_HAS_COMPANY for a Recruiter (AUTH-01-06)
 /// GET    /api/companies      — Public list with search &amp; pagination
+/// GET    /api/companies/mine — Recruiter's own company plus isCompanyAdmin
 /// GET    /api/companies/{id} — Public detail
+/// GET    /api/companies/{id}/jobs — Public Active jobs of that company (company page), 0-based paging
 /// PUT    /api/companies/{id} — Update company (owner Recruiter only)
 /// NOTE: no DELETE /api/companies/{id} by design — SRS D.1 defines POST/GET/GET/PUT
 /// only for companies, and Jobs.CompanyId FK uses Restrict (a referenced company
@@ -19,15 +21,15 @@ namespace Job.Api.Endpoints;
 /// </summary>
 public static class CompanyEndpoints
 {
+    public const string AccountAlreadyHasCompanyError = "ACCOUNT_ALREADY_HAS_COMPANY";
+
     public static WebApplication MapCompanyEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/companies").WithTags("Companies");
 
         group.MapPost("/", CreateCompany)
             .WithName("CreateCompany")
-            .WithSummary("Create a new company profile (Recruiter only)")
-            .Produces(StatusCodes.Status201Created)
-            .ProducesValidationProblem(StatusCodes.Status400BadRequest)
+            .WithSummary("Always 409 for a Recruiter: a Recruiter account already has its Company (AUTH-01-06)")
             .Produces(StatusCodes.Status401Unauthorized)
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status409Conflict);
@@ -41,6 +43,20 @@ public static class CompanyEndpoints
             .WithName("GetCompanyById")
             .WithSummary("Get company detail by ID (Public)")
             .Produces<CompanyDetailDto>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status404NotFound);
+
+        group.MapGet("/mine", GetMyCompany)
+            .WithName("GetMyCompany")
+            .WithSummary("Get the signed-in recruiter's company and whether they are its admin")
+            .Produces<CompanyMineDto>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
+        group.MapGet("/{id:guid}/jobs", GetCompanyJobs)
+            .WithName("GetCompanyJobs")
+            .WithSummary("List a company's Active jobs, newest first (Public company page)")
+            .Produces<PaginatedResponse<PublicJobSummaryDto>>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status404NotFound);
 
         group.MapPut("/{id:guid}", UpdateCompany)
@@ -107,15 +123,13 @@ public static class CompanyEndpoints
     }
 
     /// <summary>
-    /// POST /api/companies — Recruiter creates a new company profile.
-    /// Sets CreatedBy to the current recruiter's userId.
-    /// Validates uniqueness of Name and TaxCode (SEC-05 EF parameterized queries).
-    /// Returns 201 Created with {id, message}.
+    /// POST /api/companies (SRS AUTH-01-06). A Recruiter account already has exactly one Company, set at
+    /// company sign-up or by invite code, so this endpoint always answers
+    /// <c>409 ACCOUNT_ALREADY_HAS_COMPANY</c> for a Recruiter and creates nothing (backlog C14 for removal).
+    /// The gateway JWT carries no company claim, so job-svc cannot tell a Recruiter apart by company.
+    /// Other callers keep the role rule (403).
     /// </summary>
-    private static async Task<IResult> CreateCompany(
-        CompanyCreateDto dto,
-        JobDbContext db,
-        HttpContext ctx)
+    public static IResult CreateCompany(HttpContext ctx)
     {
         var (userId, role) = IdentityHelper.GetIdentity(ctx);
         if (userId is null)
@@ -123,69 +137,8 @@ public static class CompanyEndpoints
         if (role != "Recruiter")
             return ForbiddenResult();
 
-        var fieldErrors = ValidateCompanyFields(
-            dto.Name, dto.TaxCode, dto.LogoUrl, dto.Website,
-            dto.Address, dto.Industry, dto.Size);
-        if (fieldErrors is not null)
-            return fieldErrors;
-
-        var trimmedName = dto.Name.Trim();
-
-        // SEC-05: parameterized via EF — no raw string concat
-        var nameExists = await db.Companies
-            .AnyAsync(c => c.Name.ToLower() == trimmedName.ToLower());
-        if (nameExists)
-            return Results.Conflict(new { message = "Company name already exists." });
-
-        if (!string.IsNullOrWhiteSpace(dto.TaxCode))
-        {
-            // MST codes are numeric — compare case-insensitively for robustness
-            var trimmedTax = dto.TaxCode.Trim().ToLower();
-            var taxExists = await db.Companies.AnyAsync(c =>
-                c.TaxCode != null && c.TaxCode.ToLower() == trimmedTax);
-            if (taxExists)
-                return Results.Conflict(new { message = "Tax code already registered." });
-        }
-
-        Company company;
-        try
-        {
-            // CreatedBy = current recruiter's userId (ownership)
-            company = new Company(
-                trimmedName,
-                userId.Value,
-                dto.TaxCode,
-                dto.LogoUrl,
-                dto.Website,
-                dto.Description,
-                dto.Address,
-                dto.Industry,
-                dto.Size
-            );
-        }
-        catch (ArgumentException ex)
-        {
-            return Results.ValidationProblem(new Dictionary<string, string[]>
-            { ["request"] = [ex.Message] });
-        }
-
-        db.Companies.Add(company);
-        try
-        {
-            await db.SaveChangesAsync();
-        }
-        catch (DbUpdateException ex)
-            when (ex.InnerException is PostgresException { SqlState: "23505" })
-        {
-            // Concurrent duplicate slipped past the AnyAsync check — return 409 instead of 500.
-            return Results.Conflict(new { message = "Company name or tax code already exists." });
-        }
-
-        return Results.Created($"/api/companies/{company.Id}", new
-        {
-            id = company.Id,
-            message = "Company created successfully"
-        });
+        return ApiErrors.Error(409, AccountAlreadyHasCompanyError,
+            "This account already belongs to a company.");
     }
 
     /// <summary>
@@ -269,6 +222,75 @@ public static class CompanyEndpoints
 
     private static string EscapeLike(string term) =>
         term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    /// <summary>
+    /// GET /api/companies/{id}/jobs?page=0&amp;size=20 — public company page listing.
+    /// Active jobs only (soft-deleted and Closed are hidden), newest first, 0-based paging like search
+    /// (size capped at 100). Returns 404 for an unknown company so a broken link is not an empty page.
+    /// </summary>
+    private static async Task<IResult> GetCompanyJobs(
+        Guid id,
+        JobDbContext db,
+        int page = 0,
+        int size = 20,
+        CancellationToken ct = default)
+    {
+        page = Math.Max(0, page);
+        size = Math.Clamp(size, 1, 100);
+
+        var companyExists = await db.Companies.AsNoTracking().AnyAsync(c => c.Id == id, ct);
+        if (!companyExists)
+            return Results.NotFound(new { message = "Company not found" });
+
+        var query = db.Jobs.AsNoTracking()
+            .Where(j => j.CompanyId == id && j.Status == JobStatus.Active);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .Include(j => j.Company)
+            .Include(j => j.Category)
+            .OrderByDescending(j => j.CreatedAt)
+            .ThenByDescending(j => j.Id)
+            .Skip(page * size)
+            .Take(size)
+            .ToListAsync(ct);
+
+        var dtos = items.Select(PublicJobSummaryDto.From).ToList();
+        var totalPages = (int)Math.Ceiling((double)total / size);
+        return Results.Ok(new PaginatedResponse<PublicJobSummaryDto>(dtos, total, page, size, totalPages));
+    }
+
+    /// <summary>
+    /// GET /api/companies/mine — the company linked to the signed-in Recruiter, resolved the same way
+    /// as POST /api/jobs: the <c>company_id</c> claim, falling back to <c>CreatedBy</c> for older tokens.
+    /// <c>isCompanyAdmin</c> is true only for the company creator (<c>CreatedBy == userId</c>); other
+    /// recruiters of the company are members with view-only access. 404 when no company is linked.
+    /// </summary>
+    private static async Task<IResult> GetMyCompany(
+        JobDbContext db,
+        HttpContext ctx,
+        CancellationToken ct = default)
+    {
+        var (userId, role) = IdentityHelper.GetIdentity(ctx);
+        if (userId is null)
+            return UnauthorizedResult();
+        if (role != "Recruiter")
+            return ForbiddenResult();
+
+        var claimedCompanyId = IdentityHelper.GetCompanyId(ctx);
+        Company? company = claimedCompanyId is { } companyId
+            ? await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == companyId, ct)
+            : null;
+
+        // Older tokens carry no company claim: the creator's own company is the fallback.
+        company ??= await db.Companies.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.CreatedBy == userId.Value, ct);
+
+        if (company is null)
+            return Results.NotFound(new { message = "No company is linked to this account." });
+
+        return Results.Ok(CompanyMineDto.From(company, userId.Value));
+    }
 
     /// <summary>
     /// GET /api/companies/{id} — public, returns 404 if not found.

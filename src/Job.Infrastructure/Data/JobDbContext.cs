@@ -1,4 +1,5 @@
 using Job.Core.Entities;
+using Job.Core.InviteCodes;
 using Microsoft.EntityFrameworkCore;
 using JobPosting = Job.Core.Entities.Job;
 
@@ -13,11 +14,16 @@ public class JobDbContext : DbContext
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<SavedJob> SavedJobs => Set<SavedJob>();
 
-    // feat(admin): transactional outbox — Slice 3
     public DbSet<OutboxEvent> OutboxEvents => Set<OutboxEvent>();
 
     // PBL6-10: recommendation read model fed by app-svc application events + backfill.
     public DbSet<JobInteraction> JobInteractions => Set<JobInteraction>();
+
+    // SRS AUTH-01-09: recruiter invite codes (hashed, single use, 7-day expiry).
+    public DbSet<InviteCode> InviteCodes => Set<InviteCode>();
+
+    // SRS AUTH-01-12: work-email sign-up whose domain belongs to a verified Company.
+    public DbSet<CompanyJoinRequest> CompanyJoinRequests => Set<CompanyJoinRequest>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -56,6 +62,11 @@ public class JobDbContext : DbContext
             e.Property(x => x.Address).HasMaxLength(Company.AddressMaxLength);
             e.Property(x => x.Industry).HasMaxLength(Company.IndustryMaxLength);
             e.Property(x => x.Size).HasMaxLength(Company.SizeMaxLength);
+            // SRS AUTH-01-12: at most one Company per work-email domain. Stored lower-case.
+            e.Property(x => x.EmailDomain).HasMaxLength(Company.EmailDomainMaxLength);
+            e.HasIndex(x => x.EmailDomain)
+                .IsUnique()
+                .HasFilter("\"EmailDomain\" IS NOT NULL");
             // Ownership tracking — set at creation, used for PUT authorization
             e.Property(x => x.CreatedBy).IsRequired();
             e.HasIndex(x => x.CreatedBy);
@@ -71,8 +82,9 @@ public class JobDbContext : DbContext
                 .HasMaxLength(32)
                 .HasDefaultValue(JobStatus.Active);
 
-            // feat(admin): Pending/Rejected jobs hidden from public browse by default.
-            // Admin endpoints call .IgnoreQueryFilters() to access them.
+            // Jobs publish instantly: only a soft delete (recruiter DELETE or admin takedown) hides one
+            // from public reads. Pending/Rejected are legacy approval-flow values that the migration
+            // converts away; they stay hidden until then. Admin endpoints use .IgnoreQueryFilters().
             e.HasQueryFilter(x => x.Status != JobStatus.Deleted
                                   && x.Status != JobStatus.Pending
                                   && x.Status != JobStatus.Rejected);
@@ -87,8 +99,8 @@ public class JobDbContext : DbContext
             e.Property(x => x.ExperienceLevel).HasMaxLength(64).HasDefaultValue("Entry");
             e.Property(x => x.ViewCount).HasDefaultValue(0);
 
-            // feat(admin): rejection/approval fields
-            e.Property(x => x.RejectionReason).HasMaxLength(500);
+            // Web admin moderation (takedown/restore) audit: reason, actor and time.
+            e.Property(x => x.ModerationReason).HasMaxLength(JobPosting.ModerationReasonMaxLength);
 
             e.HasOne(x => x.Company)
                 .WithMany()
@@ -112,7 +124,7 @@ public class JobDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
-        // feat(admin): OutboxEvent table — transactional outbox pattern (Slice 3/4)
+        // OutboxEvent table — transactional outbox pattern for every job event
         b.Entity<OutboxEvent>(e =>
         {
             e.HasKey(x => x.Id);
@@ -122,6 +134,9 @@ public class JobDbContext : DbContext
             e.Property(x => x.IsPublished).HasDefaultValue(false);
             // Index for the publisher poll: WHERE IsPublished = false ORDER BY CreatedAt
             e.HasIndex(x => new { x.IsPublished, x.CreatedAt });
+            // Partial index for the per-job ordering check (earlier unpublished row of the same AggregateId).
+            e.HasIndex(x => new { x.AggregateId, x.CreatedAt })
+                .HasFilter("NOT \"IsPublished\"");
         });
 
         // PBL6-10: no FK to Jobs on purpose — rows come from another service's events and
@@ -134,6 +149,37 @@ public class JobDbContext : DbContext
             // Also serves per-user lookups (UserId is the leading column).
             e.HasIndex(x => new { x.UserId, x.JobId, x.Type }).IsUnique();
             e.HasIndex(x => x.JobId);
+        });
+
+        // SRS AUTH-01-09: only the SHA-256 hash is stored. Unique hash makes lookups exact and
+        // stops two codes with the same digest from coexisting. Partial index not used: the
+        // lookup filters on used_at/expires_at after the hash match.
+        b.Entity<InviteCode>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.CodeHash).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => x.CodeHash).IsUnique();
+            e.Property(x => x.Email).HasMaxLength(InviteCodeFormat.EmailMaxLength).IsRequired();
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).HasDefaultValue(InviteCodeStatus.Active);
+            e.Property(x => x.RevokeReason).HasMaxLength(64);
+            e.HasIndex(x => x.CompanyId);
+            e.HasOne<Company>().WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // SRS AUTH-01-12: one join request per account (UserId unique); expiry scanned by the daily job.
+        b.Entity<CompanyJoinRequest>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            e.Property(x => x.DecisionReason).HasMaxLength(CompanyJoinRequest.DecisionReasonMaxLength);
+            e.Property(x => x.RequesterEmail).HasMaxLength(CompanyJoinRequest.RequesterEmailMaxLength);
+            e.Property(x => x.RequesterName).HasMaxLength(CompanyJoinRequest.RequesterNameMaxLength);
+            // Concurrent approve/reject: a save from a stale read fails instead of overwriting the other decision.
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasIndex(x => x.UserId).IsUnique();
+            e.HasIndex(x => x.CompanyId);
+            e.HasIndex(x => x.ExpiresAt);
+            e.HasOne<Company>().WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }
