@@ -103,6 +103,14 @@ else
 
 builder.Services.AddHostedService<OutboxPublisherService>();
 
+// SRS AUTH-01-12 / AUTH-01-14: auth-svc link call on join-request approval. Settings are read per call
+// (AUTH_SERVICE_URL, AUTH_INTERNAL_TOKEN_FOR_JOB); missing values answer 503 and never block startup.
+builder.Services.AddHttpClient<AuthCompanyLinker>(client => client.Timeout = TimeSpan.FromSeconds(5));
+builder.Services.AddTransient<IAuthCompanyLinker>(sp => sp.GetRequiredService<AuthCompanyLinker>());
+
+// SRS AUTH-01-13: daily expiry of pending join requests.
+builder.Services.AddHostedService<JoinRequestExpiryService>();
+
 // PBL6-10: recommendation read model. The consumer runs only when Kafka is configured.
 builder.Services.AddRecommendations(builder.Configuration);
 if (!string.IsNullOrWhiteSpace(kafkaServers))
@@ -156,8 +164,10 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
-    // feat(job): add DevAuthMiddleware — dev-only header auth (no JWT needed for Postman testing)
-    app.UseMiddleware<DevAuthMiddleware>();
+
+    // SECURITY: header auth is opt-in (ENABLE_DEV_AUTH=true), matching app-svc. Development alone
+    // must not trust caller-supplied X-User-Id/X-User-Role, because :5002 is reachable on the LAN.
+    app.UseDevAuthIfEnabled();
 }
 else
 {
@@ -180,11 +190,14 @@ app.MapGet("/", () => Results.Ok(new { service = "job", version = "0.1.0" }))
 
 // Job CRUD endpoints (SRS JOB-01-01 to JOB-01-05)
 app.MapJobEndpoints();
+app.MapSavedJobEndpoints();
 app.MapRecommendationEndpoints();
 app.MapAdminJobEndpoints();
 app.MapInternalStatsEndpoints();
 app.MapInternalJobEndpoints();
 app.MapInviteCodeEndpoints();
+app.MapInternalCompanyEndpoints();
+app.MapCompanyJoinRequestEndpoints();
 
 // PBL6-5: Kafka status at startup. Job events wait in the outbox until Kafka is configured.
 if (string.IsNullOrWhiteSpace(kafkaServers))
@@ -198,15 +211,6 @@ else
         "Kafka publishing enabled. BootstrapServers={Servers}, Topic=job-events.",
         kafkaServers);
 }
-
-// feat(admin): approval workflow is opt-in so existing recruiter flows stay Active by default.
-var adminApprovalEnabled =
-    bool.TryParse(app.Configuration["FEATURE_ADMIN_APPROVAL"], out var approvalFlag) && approvalFlag;
-app.Logger.LogInformation(
-    "Admin approval flow {State}.",
-    adminApprovalEnabled
-        ? "ENABLED — new recruiter jobs start as Pending"
-        : "DISABLED — new recruiter jobs start as Active");
 
 // Category endpoints (SRS JOB-01-06)
 app.MapCategoryEndpoints();

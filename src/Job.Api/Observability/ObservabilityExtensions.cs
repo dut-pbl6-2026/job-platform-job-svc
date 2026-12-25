@@ -30,7 +30,7 @@ public static class ObservabilityExtensions
         app.UseMiddleware<CorrelationIdMiddleware>();
         app.UseSerilogRequestLogging(o =>
         {
-            // /health is polled by Render/Docker every few seconds — keep it out of the info logs.
+            // /health is polled by Docker every few seconds — keep it out of the info logs.
             o.GetLevel = (ctx, _, ex) =>
                 ex is not null || ctx.Response.StatusCode >= 500 ? Serilog.Events.LogEventLevel.Error
                 : ctx.Request.Path.StartsWithSegments("/health") ? Serilog.Events.LogEventLevel.Verbose
