@@ -55,7 +55,7 @@ public class JobApiIntegrationTests
         var json = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(JobContractTests.PaginatedFields.Order(), json.EnumerateObject().Select(p => p.Name).Order());
         var item = json.GetProperty("items")[0];
-        Assert.Equal(JobContractTests.JobDetailFields.Order(), item.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(JobContractTests.RecruiterJobFields.Order(), item.EnumerateObject().Select(p => p.Name).Order());
     }
 
     [Fact]
