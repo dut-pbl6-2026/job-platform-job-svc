@@ -189,6 +189,52 @@ public class CompanyEndpointsTests : IDisposable
         Assert.Equal(_ownerId, updated.CreatedBy); // ownership unchanged
     }
 
+    // ─── Search sync on rename ───────────────────────────────────────────────
+    // The company name is copied into every job's search document, so a rename must re-publish the open jobs.
+
+    private async Task<Company> CompanyWithJobs(params JobStatus[] statuses)
+    {
+        var company = new Company("Công ty Cũ", _ownerId, "TAX-300");
+        _db.Companies.Add(company);
+        foreach (var status in statuses)
+        {
+            _db.Jobs.Add(new Job.Core.Entities.Job(
+                $"Tin {status}", "Mô tả", company.Id, "Hà Nội", _ownerId, initialStatus: status));
+        }
+        await _db.SaveChangesAsync();
+        return company;
+    }
+
+    [Fact]
+    public async Task UpdateCompany_Rename_PublishesJobUpdatedForEachActiveJob()
+    {
+        var company = await CompanyWithJobs(JobStatus.Active, JobStatus.Active, JobStatus.Deleted, JobStatus.Closed);
+        var activeIds = await _db.Jobs.Where(j => j.Status == JobStatus.Active).Select(j => j.Id.ToString()).ToListAsync();
+
+        var result = await CompanyEndpointsInvoker.UpdateCompany(
+            company.Id, new CompanyUpdateDto("  Công ty Mới  ", TaxCode: "TAX-300"), _db, BuildContext(_ownerId));
+
+        Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        var events = await _db.OutboxEvents.ToListAsync();
+        Assert.All(events, e => Assert.Equal(SharedKernel.Events.JobEventTypes.Updated, e.EventType));
+        Assert.Equal(activeIds.Order(), events.Select(e => e.AggregateId!).Order());
+        Assert.All(events, e => Assert.Contains("Công ty Mới", System.Text.RegularExpressions.Regex.Unescape(e.Payload)));
+    }
+
+    [Theory]
+    [InlineData("Công ty Cũ")]
+    [InlineData("  Công ty Cũ ")]
+    public async Task UpdateCompany_SameName_PublishesNothing(string name)
+    {
+        var company = await CompanyWithJobs(JobStatus.Active);
+
+        var result = await CompanyEndpointsInvoker.UpdateCompany(
+            company.Id, new CompanyUpdateDto(name, TaxCode: "TAX-300", Description: "Mô tả mới"), _db, BuildContext(_ownerId));
+
+        Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        Assert.Equal(0, await _db.OutboxEvents.CountAsync());
+    }
+
     [Fact]
     public async Task UpdateCompany_NotOwner_Returns403()
     {
