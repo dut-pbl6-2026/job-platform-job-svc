@@ -11,7 +11,7 @@ namespace Job.Tests;
 /// </summary>
 public class JobContractTests
 {
-    /// <summary>Exact field set of GET /api/jobs/{id} and each item of GET /api/jobs/recruiter.</summary>
+    /// <summary>Exact field set of GET /api/jobs/{id}.</summary>
     public static readonly string[] JobDetailFields =
     [
         "id", "title", "description", "companyId", "companyName", "location",
@@ -19,6 +19,9 @@ public class JobContractTests
         "requirements", "benefits", "employmentType", "experienceLevel",
         "status", "viewCount", "createdAt", "updatedAt",
     ];
+
+    /// <summary>Exact field set of each item of GET /api/jobs/recruiter.</summary>
+    public static readonly string[] RecruiterJobFields = [.. JobDetailFields, "postedByMe", "canManage"];
 
     /// <summary>Exact field set of the paginated list envelope (PaginatedResponse).</summary>
     public static readonly string[] PaginatedFields = ["items", "total", "page", "size", "totalPages"];
