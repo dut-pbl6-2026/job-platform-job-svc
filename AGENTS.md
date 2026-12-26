@@ -89,6 +89,13 @@ Validation lives in `JwtBearerRs256.cs`: `ValidateIssuer=true Audience=job-platf
 }
 ```
 
+## Recommendations (RECOMMEND-01)
+
+- `GET /api/jobs/recommended?limit=10&refresh=false` (role `User`): item-item collaborative filtering, then same category/location, then popular. Contract: SRS `5-nice-to-have-fr.md`.
+- Data: `JobInteractions`, fed by Kafka `application-events` (group `KAFKA_GROUP_JOB_RECOMMENDER`, never the shared `KAFKA_GROUP_ID`) and, with `RECOMMENDATION_BACKFILL_ENABLED=true`, a startup backfill from app-svc (`APP_SERVICE_URL`, `APP_INTERNAL_TOKEN_FOR_JOB`). Cache is in-process per replica (`RECOMMENDATION_CACHE_TTL_HOURS`).
+- Internal tokens required outside Development: `JOB_INTERNAL_TOKEN_FOR_APP`, `JOB_INTERNAL_TOKEN_FOR_AUTH`.
+- The free-email list (`WorkEmailDomain.DefaultBlocklist`) must stay identical to auth-svc's `WorkEmailPolicy`.
+
 ## Events (SRS 8.5)
 
 Publisher of `job.created`, `job.updated`, `job.deleted` events via Kafka topic `job-events`. Payload: `job_id, title, company_id, company_name, location, category, recruiter_id`. Consumer: `search-svc` indexes to ES, `notif-svc` sends notifications.

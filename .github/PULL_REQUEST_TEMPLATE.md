@@ -24,6 +24,5 @@ dotnet run --project src/Job.Api  # http://localhost:5002/health
 
 - [ ] `mise run format` no diff
 - [ ] No `.env` committed (`.gitignore`)
-- [ ] `SharedKernel` version bump handled via `mise run pack-shared` if needed
 
 Closes #
