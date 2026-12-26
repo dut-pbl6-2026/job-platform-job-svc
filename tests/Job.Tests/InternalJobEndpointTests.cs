@@ -108,6 +108,37 @@ public sealed class InternalJobEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task RecruiterDeletedJob_IsNotTakenDown()
+    {
+        // app-svc cancels the open applications of a job deleted for good, so it must tell the two apart.
+        var job = new JobPosting("Removed job", "Gone", Guid.NewGuid(), "Hanoi", Guid.NewGuid());
+        job.SoftDelete();
+        _db.Jobs.Add(job);
+        await _db.SaveChangesAsync();
+
+        var result = await InternalJobEndpoints.GetJobAsync(job.Id, Context($"Bearer {Token}"), _db, _config);
+
+        var body = Assert.IsType<InternalJobEndpoints.InternalJobResponse>(((IValueHttpResult)result).Value);
+        Assert.Equal("Deleted", body.Status);
+        Assert.False(body.TakenDown);
+    }
+
+    [Fact]
+    public async Task TakenDownJob_SaysSo()
+    {
+        var job = new JobPosting("Reported job", "Spam", Guid.NewGuid(), "Hanoi", Guid.NewGuid());
+        job.Takedown("Spam", Guid.NewGuid());
+        _db.Jobs.Add(job);
+        await _db.SaveChangesAsync();
+
+        var result = await InternalJobEndpoints.GetJobAsync(job.Id, Context($"Bearer {Token}"), _db, _config);
+
+        var body = Assert.IsType<InternalJobEndpoints.InternalJobResponse>(((IValueHttpResult)result).Value);
+        Assert.Equal("Deleted", body.Status);
+        Assert.True(body.TakenDown);
+    }
+
+    [Fact]
     public async Task DeletedJob_ReturnsCompanyNameAndLocation()
     {
         // app-svc snapshots these onto the application, and backfills old applications whose
