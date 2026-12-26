@@ -27,10 +27,21 @@ public static class InternalJobEndpoints
 
     /// <summary>
     /// <c>Status</c> is the <c>JobStatus</c> enum name (Active, Pending, Rejected, Closed, Deleted).
+    /// <c>RecruiterId</c> posted the job; <c>CompanyOwnerId</c> is <c>Company.CreatedBy</c>.
+    /// <c>CompanyName</c> and <c>Location</c> are what app-svc snapshots onto an application;
+    /// <c>CompanyName</c> is null only if the company row is missing.
     /// <c>TakenDown</c> is true for a Deleted job an admin took down: it can still be restored, so app-svc
     /// keeps its applications open. A job its recruiter deleted is Deleted with <c>TakenDown</c> false.
     /// </summary>
-    public sealed record InternalJobResponse(Guid CompanyId, string Status, string Title, bool TakenDown);
+    public sealed record InternalJobResponse(
+        Guid CompanyId,
+        string Status,
+        string Title,
+        Guid RecruiterId,
+        Guid CompanyOwnerId,
+        string? CompanyName = null,
+        string? Location = null,
+        bool TakenDown = false);
 
     public static async Task<IResult> GetJobAsync(
         Guid id,
@@ -50,11 +61,29 @@ public static class InternalJobEndpoints
         var job = await db.Jobs.IgnoreQueryFilters()
             .AsNoTracking()
             .Where(j => j.Id == id)
-            .Select(j => new { j.CompanyId, j.Status, j.Title, TakenDown = j.ModerationReason != null })
+            .Select(j => new
+            {
+                j.CompanyId,
+                j.Status,
+                j.Title,
+                j.RecruiterId,
+                CompanyOwnerId = db.Companies
+                    .Where(c => c.Id == j.CompanyId)
+                    .Select(c => c.CreatedBy)
+                    .FirstOrDefault(),
+                // Subquery, not the navigation: a required navigation becomes an inner join,
+                // which would turn a job without its company row into a 404.
+                CompanyName = db.Companies.Where(c => c.Id == j.CompanyId).Select(c => c.Name).FirstOrDefault(),
+                j.Location,
+                TakenDown = j.ModerationReason != null,
+            })
             .FirstOrDefaultAsync(ct);
 
         return job is null
             ? Results.NotFound(new { message = "Job not found" })
-            : Results.Ok(new InternalJobResponse(job.CompanyId, job.Status.ToString(), job.Title, job.Status == JobStatus.Deleted && job.TakenDown));
+            : Results.Ok(new InternalJobResponse(
+                job.CompanyId, job.Status.ToString(), job.Title, job.RecruiterId, job.CompanyOwnerId,
+                job.CompanyName, job.Location,
+                job.Status == JobStatus.Deleted && job.TakenDown));
     }
 }
