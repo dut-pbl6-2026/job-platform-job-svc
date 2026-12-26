@@ -12,10 +12,10 @@ namespace Job.Api.Endpoints;
 /// <summary>
 /// Job CRUD endpoints per SRS JOB-01-01 to JOB-01-05.
 /// POST   /api/jobs          — Recruiter belonging to the company (JOB-01-01, AUTH-01-09)
-/// GET    /api/jobs/recruiter — Recruiter's own jobs (paginated, filterable)
+/// GET    /api/jobs/recruiter — the recruiter's company jobs (paginated, filterable)
 /// GET    /api/jobs/{id}     — public, non-deleted only
-/// PUT    /api/jobs/{id}     — Recruiter (job owner), company must be one the caller belongs to
-/// DELETE /api/jobs/{id}     — Recruiter (owner only), soft delete
+/// PUT    /api/jobs/{id}     — posting recruiter or company owner, target company must be the caller's
+/// DELETE /api/jobs/{id}     — posting recruiter or company owner, soft delete
 /// </summary>
 public static class JobEndpoints
 {
@@ -63,6 +63,23 @@ public static class JobEndpoints
 
     private static IResult NotCompanyMemberResult() =>
         ForbiddenResult("Forbidden. You do not belong to this company.", NotCompanyMemberCode);
+
+    /// <summary>
+    /// Changing a job is limited to the company owner and the recruiter who posted it while still in the
+    /// company (COLLAB-06). Callers from another company are told the job does not exist.
+    /// </summary>
+    private static async Task<IResult?> DenyJobChangeAsync(
+        JobPosting job, JobDbContext db, HttpContext ctx, Guid recruiterId, CancellationToken ct)
+    {
+        if (await db.Companies.AnyAsync(c => c.Id == job.CompanyId && c.CreatedBy == recruiterId, ct))
+            return null;
+
+        var claimedCompanyId = IdentityHelper.GetCompanyId(ctx);
+        if (claimedCompanyId is not null && claimedCompanyId.Value != job.CompanyId)
+            return Results.NotFound(new { message = "Job not found" });
+
+        return job.RecruiterId == recruiterId ? null : ForbiddenResult("Forbidden. You do not own this job.");
+    }
 
     private static async Task<IResult> CreateJob(
         JobCreateDto dto,
@@ -149,7 +166,14 @@ public static class JobEndpoints
         page = Math.Max(1, page);
         var recruitGuid = recruiterId.Value;
 
-        var query = db.Jobs.IgnoreQueryFilters().Where(j => j.RecruiterId == recruitGuid);
+        // Every recruiter of a company sees all its jobs. Without a company claim (dev auth, older
+        // tokens) that is the caller's own jobs and those of companies they own.
+        var claimedCompanyId = IdentityHelper.GetCompanyId(ctx);
+        var query = db.Jobs.IgnoreQueryFilters();
+        query = claimedCompanyId is { } companyId
+            ? query.Where(j => j.CompanyId == companyId)
+            : query.Where(j => j.RecruiterId == recruitGuid
+                               || db.Companies.Any(c => c.Id == j.CompanyId && c.CreatedBy == recruitGuid));
 
         if (!string.IsNullOrEmpty(status) &&
             Enum.TryParse<JobStatus>(status, ignoreCase: true, out var statusEnum))
@@ -165,9 +189,9 @@ public static class JobEndpoints
             .OrderByDescending(j => j.CreatedAt)
             .Skip((page - 1) * size).Take(size).ToListAsync();
 
-        var dtos = items.Select(JobDetailDto.From).ToList();
+        var dtos = items.Select(j => RecruiterJobDto.From(j, recruitGuid)).ToList();
         var totalPages = (int)Math.Ceiling((double)total / size);
-        return Results.Ok(new PaginatedResponse<JobDetailDto>(dtos, total, page, size, totalPages));
+        return Results.Ok(new PaginatedResponse<RecruiterJobDto>(dtos, total, page, size, totalPages));
     }
 
     private static async Task<IResult> GetJobById(Guid id, JobDbContext db)
@@ -208,8 +232,9 @@ public static class JobEndpoints
 
         var job = await db.Jobs.IgnoreQueryFilters().FirstOrDefaultAsync(j => j.Id == id);
         if (job is null) return Results.NotFound(new { message = "Job not found" });
-        if (job.RecruiterId != recruiterId.Value)
-            return ForbiddenResult("Forbidden. You do not own this job.");
+        var denied = await DenyJobChangeAsync(job, db, ctx, recruiterId.Value, ct);
+        if (denied is not null)
+            return denied;
 
         if (string.IsNullOrWhiteSpace(dto.Title))
             return Results.ValidationProblem(new Dictionary<string, string[]>
@@ -263,8 +288,9 @@ public static class JobEndpoints
 
         var job = await db.Jobs.IgnoreQueryFilters().FirstOrDefaultAsync(j => j.Id == id);
         if (job is null) return Results.NotFound(new { message = "Job not found" });
-        if (job.RecruiterId != recruiterId.Value)
-            return ForbiddenResult("Forbidden. You do not own this job.");
+        var denied = await DenyJobChangeAsync(job, db, ctx, recruiterId.Value, ct);
+        if (denied is not null)
+            return denied;
 
         job.SoftDelete();
         db.OutboxEvents.Add(JobOutboxEvents.Deleted(id));
