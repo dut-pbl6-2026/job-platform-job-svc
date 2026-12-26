@@ -27,9 +27,17 @@ public static class InternalJobEndpoints
     /// <summary>
     /// <c>Status</c> is the <c>JobStatus</c> enum name (Active, Pending, Rejected, Closed, Deleted).
     /// <c>RecruiterId</c> posted the job; <c>CompanyOwnerId</c> is <c>Company.CreatedBy</c>.
+    /// <c>CompanyName</c> and <c>Location</c> are what app-svc snapshots onto an application;
+    /// <c>CompanyName</c> is null only if the company row is missing.
     /// </summary>
     public sealed record InternalJobResponse(
-        Guid CompanyId, string Status, string Title, Guid RecruiterId, Guid CompanyOwnerId);
+        Guid CompanyId,
+        string Status,
+        string Title,
+        Guid RecruiterId,
+        Guid CompanyOwnerId,
+        string? CompanyName = null,
+        string? Location = null);
 
     public static async Task<IResult> GetJobAsync(
         Guid id,
@@ -59,12 +67,17 @@ public static class InternalJobEndpoints
                     .Where(c => c.Id == j.CompanyId)
                     .Select(c => c.CreatedBy)
                     .FirstOrDefault(),
+                // Subquery, not the navigation: a required navigation becomes an inner join,
+                // which would turn a job without its company row into a 404.
+                CompanyName = db.Companies.Where(c => c.Id == j.CompanyId).Select(c => c.Name).FirstOrDefault(),
+                j.Location,
             })
             .FirstOrDefaultAsync(ct);
 
         return job is null
             ? Results.NotFound(new { message = "Job not found" })
             : Results.Ok(new InternalJobResponse(
-                job.CompanyId, job.Status.ToString(), job.Title, job.RecruiterId, job.CompanyOwnerId));
+                job.CompanyId, job.Status.ToString(), job.Title, job.RecruiterId, job.CompanyOwnerId,
+                job.CompanyName, job.Location));
     }
 }

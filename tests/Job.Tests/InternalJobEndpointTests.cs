@@ -108,6 +108,27 @@ public sealed class InternalJobEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task DeletedJob_ReturnsCompanyNameAndLocation()
+    {
+        // app-svc snapshots these onto the application, and backfills old applications whose
+        // job may since have been taken down.
+        var company = new Company("Snapshot Corp", Guid.NewGuid());
+        _db.Companies.Add(company);
+        var job = new JobPosting("Backend Developer", "Gone", company.Id, "Da Nang", Guid.NewGuid());
+        job.SoftDelete();
+        _db.Jobs.Add(job);
+        await _db.SaveChangesAsync();
+
+        var result = await InternalJobEndpoints.GetJobAsync(job.Id, Context($"Bearer {Token}"), _db, _config);
+
+        var body = Assert.IsType<InternalJobEndpoints.InternalJobResponse>(((IValueHttpResult)result).Value);
+        Assert.Equal("Deleted", body.Status);
+        Assert.Equal("Backend Developer", body.Title);
+        Assert.Equal("Snapshot Corp", body.CompanyName);
+        Assert.Equal("Da Nang", body.Location);
+    }
+
+    [Fact]
     public async Task UnknownJob_Returns404()
     {
         var result = await InternalJobEndpoints.GetJobAsync(
