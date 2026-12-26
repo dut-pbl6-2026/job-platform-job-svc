@@ -67,6 +67,7 @@ internal sealed class JobApiTestHost : IAsyncDisposable
         app.UseExceptionHandler();
         app.UseMiddleware<DevAuthMiddleware>();
         app.MapJobEndpoints();
+        app.MapSavedJobEndpoints();
         app.MapInternalJobEndpoints();
         app.MapAdminJobEndpoints();
         app.MapCompanyEndpoints();
