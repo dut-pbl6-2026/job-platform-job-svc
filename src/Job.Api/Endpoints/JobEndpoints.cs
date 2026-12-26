@@ -16,6 +16,7 @@ namespace Job.Api.Endpoints;
 /// GET    /api/jobs/{id}     — public, non-deleted only
 /// PUT    /api/jobs/{id}     — posting recruiter or company owner, target company must be the caller's
 /// DELETE /api/jobs/{id}     — posting recruiter or company owner, soft delete
+/// POST   /api/jobs/{id}/close, /reopen — posting recruiter or company owner
 /// </summary>
 public static class JobEndpoints
 {
@@ -320,8 +321,10 @@ public static class JobEndpoints
             .Include(j => j.Category)
             .FirstOrDefaultAsync(j => j.Id == id, ct);
         if (job is null) return Results.NotFound(new { message = "Job not found" });
-        if (job.RecruiterId != recruiterId.Value)
-            return ForbiddenResult("Forbidden. You do not own this job.");
+        // Same rule as update and delete: the company owner or the posting recruiter.
+        var denied = await DenyJobChangeAsync(job, db, ctx, recruiterId.Value, ct);
+        if (denied is not null)
+            return denied;
 
         // Asking for the state the job is already in changes nothing and sends nothing.
         if (job.Status == to)
