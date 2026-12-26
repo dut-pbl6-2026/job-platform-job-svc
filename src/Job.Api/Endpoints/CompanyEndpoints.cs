@@ -2,6 +2,7 @@ using Job.Api.Auth;
 using Job.Api.DTOs;
 using Job.Core.Entities;
 using Job.Infrastructure.Data;
+using Job.Infrastructure.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -353,6 +354,9 @@ public static class CompanyEndpoints
                 return Results.Conflict(new { message = "Tax code is already taken by another company." });
         }
 
+        // Search documents carry a copy of the company name, so a rename re-publishes each open job.
+        var renamed = !string.Equals(company.Name, trimmedName, StringComparison.Ordinal);
+
         try
         {
             company.Update(
@@ -370,6 +374,17 @@ public static class CompanyEndpoints
         {
             return Results.ValidationProblem(new Dictionary<string, string[]>
             { ["request"] = [ex.Message] });
+        }
+
+        if (renamed)
+        {
+            // Same SaveChanges as the rename: the events commit with it or not at all.
+            var openJobs = await db.Jobs
+                .Include(j => j.Category)
+                .Where(j => j.CompanyId == id && j.Status == JobStatus.Active)
+                .ToListAsync();
+            foreach (var job in openJobs)
+                db.OutboxEvents.Add(JobOutboxEvents.Updated(job, trimmedName, job.Category?.Name));
         }
 
         try
