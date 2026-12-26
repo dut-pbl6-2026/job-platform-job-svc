@@ -20,10 +20,14 @@ run = "dotnet ef migrations has-pending-model-changes --project src/Job.Infrastr
 [tasks.run]
 description = "Run Job API service locally"
 run = "dotnet run --project src/Job.Api"
+# Loads the repo-root .env (skipped when missing); .env values override exported ones.
+env = { _.file = ".env", Jwt__MetadataAddress = "{{ env.Jwt__MetadataAddress | default(value='http://localhost:5001/.well-known/openid-configuration') }}" }
 
 [tasks.sync-env]
 description = "Sync env from infra (ORG=dut-pbl6-2026)"
-run = "../job-platform-infra/scripts/sync-env.sh dev"
+run = "bash ../job-platform-infra/scripts/sync-env.sh dev"
+# On Windows a bare `bash` can resolve to WSL; a git alias runs the script in Git's own bash.
+run_windows = 'git -c "alias.syncenv=!bash ../job-platform-infra/scripts/sync-env.sh" syncenv dev'
 
 [tasks.verify]
 description = "Verify 14 repos have .env"
