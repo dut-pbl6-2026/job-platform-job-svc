@@ -4,6 +4,15 @@ namespace Job.Core.Entities;
 
 public class Job : Entity
 {
+    public const int TitleMaxLength = 256;
+    public const int LocationMaxLength = 256;
+    public const int SalaryCurrencyMaxLength = 3;
+    public const int EmploymentTypeMaxLength = 64;
+    public const int ExperienceLevelMaxLength = 64;
+
+    /// <summary>The first amount numeric(18,2) cannot hold.</summary>
+    private const decimal SalaryUpperBound = 10_000_000_000_000_000m;
+
     public string Title { get; private set; } = "";
     public string Description { get; private set; } = "";
     public Guid CompanyId { get; private set; }
@@ -59,6 +68,8 @@ public class Job : Entity
 
         // M3: salary range validation
         ValidateSalaryRange(salaryMin, salaryMax);
+        ValidateStorable(title, description, location, salaryMin, salaryMax, salaryCurrency,
+            requirements, benefits, employmentType, experienceLevel);
 
         Title = title.Trim();
         Description = description.Trim();
@@ -172,6 +183,8 @@ public class Job : Entity
 
         // M3: salary range validation
         ValidateSalaryRange(salaryMin, salaryMax);
+        ValidateStorable(title, description, location, salaryMin, salaryMax, salaryCurrency,
+            requirements, benefits, employmentType, experienceLevel);
 
         Title = title.Trim();
         Description = description.Trim();
@@ -228,6 +241,36 @@ public class Job : Entity
             throw new ArgumentOutOfRangeException(nameof(salaryMax), "SalaryMax must be >= 0.");
         if (salaryMin.HasValue && salaryMax.HasValue && salaryMin.Value > salaryMax.Value)
             throw new ArgumentException("SalaryMin must be <= SalaryMax.", nameof(salaryMin));
+    }
+
+    /// <summary>Refuses values the database would reject on save, so the caller gets a 400 and not a 500.</summary>
+    private static void ValidateStorable(
+        string title, string description, string location, decimal? salaryMin, decimal? salaryMax,
+        string? salaryCurrency, string? requirements, string? benefits, string employmentType, string experienceLevel)
+    {
+        ValidateText(title, nameof(title), TitleMaxLength);
+        ValidateText(description, nameof(description));
+        ValidateText(location, nameof(location), LocationMaxLength);
+        ValidateText(salaryCurrency, nameof(salaryCurrency), SalaryCurrencyMaxLength);
+        ValidateText(requirements, nameof(requirements));
+        ValidateText(benefits, nameof(benefits));
+        ValidateText(employmentType, nameof(employmentType), EmploymentTypeMaxLength);
+        ValidateText(experienceLevel, nameof(experienceLevel), ExperienceLevelMaxLength);
+
+        if (salaryMin >= SalaryUpperBound)
+            throw new ArgumentOutOfRangeException(nameof(salaryMin), "SalaryMin is too large.");
+        if (salaryMax >= SalaryUpperBound)
+            throw new ArgumentOutOfRangeException(nameof(salaryMax), "SalaryMax is too large.");
+    }
+
+    // PostgreSQL text cannot hold the NUL character.
+    private static void ValidateText(string? value, string name, int maxLength = int.MaxValue)
+    {
+        if (value is null) return;
+        if (value.Contains('\0'))
+            throw new ArgumentException("The text contains a character that cannot be saved.", name);
+        if (value.Trim().Length > maxLength)
+            throw new ArgumentException($"The text must not exceed {maxLength} characters.", name);
     }
 
     private static string? NormalizeOptional(string? value)

@@ -89,14 +89,14 @@ public class JobDbContext : DbContext
                                   && x.Status != JobStatus.Pending
                                   && x.Status != JobStatus.Rejected);
 
-            e.Property(x => x.Title).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Title).HasMaxLength(JobPosting.TitleMaxLength).IsRequired();
             e.Property(x => x.Description).IsRequired();
-            e.Property(x => x.Location).HasMaxLength(256);
+            e.Property(x => x.Location).HasMaxLength(JobPosting.LocationMaxLength);
             e.Property(x => x.SalaryMin).HasPrecision(18, 2);
             e.Property(x => x.SalaryMax).HasPrecision(18, 2);
-            e.Property(x => x.SalaryCurrency).HasMaxLength(3).HasDefaultValue("VND");
-            e.Property(x => x.EmploymentType).HasMaxLength(64).HasDefaultValue("FullTime");
-            e.Property(x => x.ExperienceLevel).HasMaxLength(64).HasDefaultValue("Entry");
+            e.Property(x => x.SalaryCurrency).HasMaxLength(JobPosting.SalaryCurrencyMaxLength).HasDefaultValue("VND");
+            e.Property(x => x.EmploymentType).HasMaxLength(JobPosting.EmploymentTypeMaxLength).HasDefaultValue("FullTime");
+            e.Property(x => x.ExperienceLevel).HasMaxLength(JobPosting.ExperienceLevelMaxLength).HasDefaultValue("Entry");
             e.Property(x => x.ViewCount).HasDefaultValue(0);
 
             // Web admin moderation (takedown/restore) audit: reason, actor and time.

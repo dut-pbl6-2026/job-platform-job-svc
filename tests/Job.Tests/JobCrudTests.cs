@@ -96,6 +96,63 @@ public class JobCrudTests : IDisposable
                 salaryMin: -100));
     }
 
+    // Values the jobs table cannot store: without this check the save fails and the caller gets a 500.
+    public static TheoryData<string, JobCreateDto> UnstorableJobs()
+    {
+        var valid = new JobCreateDto("Dev", "Desc", Guid.Empty, "Da Nang", null, null, "VND", null, null, null, "FullTime", "Entry");
+        return new TheoryData<string, JobCreateDto>
+        {
+            { "title", valid with { Title = new string('x', 257) } },
+            { "location", valid with { Location = new string('x', 257) } },
+            { "salaryCurrency", valid with { SalaryCurrency = "VNDX" } },
+            { "employmentType", valid with { EmploymentType = new string('x', 65) } },
+            { "experienceLevel", valid with { ExperienceLevel = new string('x', 65) } },
+            { "salaryMin", valid with { SalaryMin = 10_000_000_000_000_000m } },
+            { "salaryMax", valid with { SalaryMax = 10_000_000_000_000_000m } },
+            { "title", valid with { Title = "Dev\0" } },
+            { "description", valid with { Description = "Desc\0" } },
+            { "requirements", valid with { Requirements = "C#\0" } },
+        };
+    }
+
+    [Theory]
+    [MemberData(nameof(UnstorableJobs))]
+    public void CreateJob_Domain_RefusesWhatTheTableCannotStore(string field, JobCreateDto dto)
+    {
+        var ex = Assert.ThrowsAny<ArgumentException>(() => NewJob(dto));
+        Assert.Equal(field, ex.ParamName);
+    }
+
+    [Theory]
+    [MemberData(nameof(UnstorableJobs))]
+    public void Update_Domain_RefusesWhatTheTableCannotStore_AndKeepsTheJob(string field, JobCreateDto dto)
+    {
+        var job = new JobPosting("Dev", "Desc", _companyId, "Da Nang", _recruiterId);
+
+        var ex = Assert.ThrowsAny<ArgumentException>(() => job.Update(
+            dto.Title, dto.Description, _companyId, dto.Location, dto.SalaryMin, dto.SalaryMax, dto.SalaryCurrency!,
+            null, dto.Requirements, dto.Benefits, dto.EmploymentType!, dto.ExperienceLevel!));
+
+        Assert.Equal(field, ex.ParamName);
+        Assert.Equal(("Dev", "Da Nang"), (job.Title, job.Location));
+    }
+
+    [Fact]
+    public void CreateJob_Domain_AcceptsValuesAtTheLimit()
+    {
+        var job = NewJob(new JobCreateDto(
+            $"  {new string('x', 256)}  ", "Desc", _companyId, new string('y', 256),
+            9_999_999_999_999_999.99m, 9_999_999_999_999_999.99m, " vnd ", null, null, null, "FullTime", "Entry"));
+
+        Assert.Equal(256, job.Title.Length);
+        Assert.Equal("VND", job.SalaryCurrency);
+    }
+
+    private JobPosting NewJob(JobCreateDto dto) => new(
+        dto.Title, dto.Description, _companyId, dto.Location, _recruiterId,
+        dto.SalaryMin, dto.SalaryMax, dto.SalaryCurrency!, null, dto.Requirements, dto.Benefits,
+        dto.EmploymentType!, dto.ExperienceLevel!);
+
     [Fact]
     public void SoftDelete_ChangesStatusToDeleted()
     {
