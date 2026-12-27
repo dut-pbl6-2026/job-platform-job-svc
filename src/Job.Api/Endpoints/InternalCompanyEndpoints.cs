@@ -259,8 +259,10 @@ public static class InternalCompanyEndpoints
         var operatorName = request.Operator?.Trim();
         if (!approve && decision != "reject")
             return ApiErrors.Error(422, SupportDecisionInvalidError, "decision must be approve or reject.");
-        if (string.IsNullOrEmpty(operatorName) || operatorName.Length > 128)
-            return ApiErrors.Error(422, SupportDecisionInvalidError, "operator is required (max 128 characters).");
+        if (string.IsNullOrEmpty(operatorName) || operatorName.Length > 128 || operatorName.Any(char.IsControl))
+            return ApiErrors.Error(422, SupportDecisionInvalidError, "operator is required (max 128 printable characters).");
+        if (reason is not null && reason.Any(char.IsControl))
+            return ApiErrors.Error(422, SupportDecisionInvalidError, "reason must not contain control characters.");
 
         var joinRequest = await db.CompanyJoinRequests.FirstOrDefaultAsync(r => r.Id == id, ct);
         if (joinRequest is null)
