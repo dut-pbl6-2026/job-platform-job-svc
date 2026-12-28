@@ -217,6 +217,7 @@ app.MapCategoryEndpoints();
 
 // Company endpoints (SRS D.1 line 220-222)
 app.MapCompanyEndpoints();
+app.MapCompanyLogoEndpoints();
 
 app.Run();
 

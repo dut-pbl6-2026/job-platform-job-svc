@@ -19,6 +19,12 @@ public class Company : Entity
     public string? TaxCode { get; private set; }
     public bool Verified { get; private set; }
     public string? LogoUrl { get; private set; }
+
+    /// <summary>Uploaded logo image (PNG/JPEG/WebP, max 2 MB), served at /api/companies/logos/{id}.</summary>
+    public byte[]? LogoBytes { get; private set; }
+
+    /// <summary>Content type of the uploaded logo image.</summary>
+    public string? LogoContentType { get; private set; }
     public string? Website { get; private set; }
     public string? Description { get; private set; }
     public string? Address { get; private set; }
@@ -100,14 +106,43 @@ public class Company : Entity
         string? size)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name, nameof(name));
+        var previousLogoUrl = LogoUrl;
         Name = CheckLength(name.Trim(), NameMaxLength, nameof(name));
         TaxCode = NormalizeOptional(taxCode, TaxCodeMaxLength, nameof(taxCode));
         LogoUrl = NormalizeOptional(logoUrl, LogoUrlMaxLength, nameof(logoUrl));
+        // A different URL (or clearing it) drops the uploaded logo it pointed at; saving the same
+        // URL keeps the uploaded bytes so editing another field never removes the logo.
+        if (!string.Equals(previousLogoUrl, LogoUrl, StringComparison.Ordinal))
+        {
+            LogoBytes = null;
+            LogoContentType = null;
+        }
         Website = NormalizeOptional(website, WebsiteMaxLength, nameof(website));
         Description = NormalizeOptional(description, maxLength: null, nameof(description));
         Address = NormalizeOptional(address, AddressMaxLength, nameof(address));
         Industry = NormalizeOptional(industry, IndustryMaxLength, nameof(industry));
         Size = NormalizeOptional(size, SizeMaxLength, nameof(size));
+        Touch();
+    }
+
+    /// <summary>Stores an uploaded logo image and points LogoUrl at the serving endpoint.</summary>
+    public void SetLogoImage(byte[] bytes, string contentType, string logoUrl)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(logoUrl);
+        LogoBytes = bytes;
+        LogoContentType = contentType.Trim();
+        LogoUrl = NormalizeOptional(logoUrl, LogoUrlMaxLength, nameof(logoUrl));
+        Touch();
+    }
+
+    /// <summary>Removes the uploaded logo image and its URL.</summary>
+    public void ClearLogoImage()
+    {
+        LogoBytes = null;
+        LogoContentType = null;
+        LogoUrl = null;
         Touch();
     }
 

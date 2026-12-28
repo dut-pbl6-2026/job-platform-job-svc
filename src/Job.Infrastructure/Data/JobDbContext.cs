@@ -58,6 +58,8 @@ public class JobDbContext : DbContext
             e.Property(x => x.TaxCode).HasMaxLength(Company.TaxCodeMaxLength);
             e.Property(x => x.Verified).HasDefaultValue(false);
             e.Property(x => x.LogoUrl).HasMaxLength(Company.LogoUrlMaxLength);
+            e.Property(x => x.LogoBytes).HasColumnType("bytea");
+            e.Property(x => x.LogoContentType).HasMaxLength(64);
             e.Property(x => x.Website).HasMaxLength(Company.WebsiteMaxLength);
             e.Property(x => x.Address).HasMaxLength(Company.AddressMaxLength);
             e.Property(x => x.Industry).HasMaxLength(Company.IndustryMaxLength);
